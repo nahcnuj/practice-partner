@@ -746,7 +746,13 @@ function scoreLayout(
   const spacingNeeded = (prev: LayoutEvent, next: LayoutEvent): number => {
     const gap = next.beatPos - prev.beatPos;
     let spacing = baseSpacing(gap, prev);
-    if (prev.kind === "rest" || next.kind === "rest") spacing -= 0.06;
+    // A quarter rest is a tall, wide sign: unlike the narrower rests
+    // it needs MORE room than a notehead, not less, or it crowds the
+    // stem of the note before it in the same staff.
+    const quarterRest = (event: LayoutEvent) =>
+      event.kind === "rest" && event.durBeats >= 1 && event.durBeats < 2;
+    if (quarterRest(prev) || quarterRest(next)) spacing += 0.1;
+    else if (prev.kind === "rest" || next.kind === "rest") spacing -= 0.06;
     if (isDotted(prev) && gap <= 0.75 + 1e-6) spacing = Math.max(spacing, 0.9);
     if (next.kind === "note" && accidentalAt.has(`${next.staff}@${next.beatPos}`)) {
       spacing = Math.max(spacing, accidentalNeeds.get(next.beatPos)?.units ?? 1.2);
@@ -849,7 +855,16 @@ function scoreLayout(
           prevEvents.length === 0 && nextEvents.length === 0
             ? 0.34
             : baseSpacing(to - from, prevEvents[0] ?? null);
+        const isQuarterRest = (event: LayoutEvent) =>
+          event.kind === "rest" && event.durBeats >= 1 && event.durBeats < 2;
         if (
+          prevEvents.some(isQuarterRest) ||
+          nextEvents.some(isQuarterRest)
+        ) {
+          // Same quarter-rest room as spacingNeeded: the sign must
+          // not crowd the previous note's stem.
+          spacing += 0.1;
+        } else if (
           prevEvents.some((event) => event.kind === "rest") ||
           nextEvents.some((event) => event.kind === "rest")
         ) {
@@ -1808,9 +1823,15 @@ export function GrandStaff({
     // a whole-bar rest — is cut at that end instead of running on
     // through the notation as if it were part of it.
     const writtenSpans = quantized
-      ? quantized.notes.map((note) => ({
+      ? quantized.notes.map((note, index) => ({
           staff: note.staff,
           midi: note.midi,
+          // The written note's own line/space. The trace band is
+          // centered exactly there (see appendTraceSegment): the
+          // detector's fractional pitch read a little flat as a
+          // piano tone decayed, which left the band sagging below
+          // its notehead instead of running through it.
+          step: spelled.get(index)?.step ?? Math.round(diatonicStep(note.midi)),
           from: note.beatPos,
           to: note.beatPos + note.durBeats,
           // The trace runs to the written end of the note, but
@@ -1847,9 +1868,12 @@ export function GrandStaff({
       const point = points[i];
       if (!point) continue;
       for (const midi of pointMidis(point)) {
+      // Feedback: no trace ledger marks at all — the written
+      // noteheads carry their own ledger lines, and faint marks at
+      // the detector's fractional pitch read as stray fragments
+      // below the staff.
+      if (quantized) continue;
       if (!traceInRange(point.t, midi)) continue;
-      if (quantized && !traceJoined(i, midi)) continue;
-      if (quantized && !spanForTrace(midi, traceBeat(point.t, midi))) continue;
       const x = xForTrace(point.t, midi);
       if (x < clefColumn || x > width) continue;
       const step = diatonicStep(midi);
@@ -1927,6 +1951,7 @@ export function GrandStaff({
       // continuously through the note's written span.
       spanFrom: number;
       spanTo: number;
+      spanStep: number;
     }
     const traceRuns: TraceRun[] = [];
     const appendTraceSegment = (
@@ -1936,8 +1961,15 @@ export function GrandStaff({
       ex: number,
       ey: number,
       level: number,
-      span: { from: number; traceTo: number } | null,
+      span: { from: number; traceTo: number; step: number } | null,
     ) => {
+      // Center the band exactly on the written note's line/space,
+      // whatever fractional pitch the detector reported, so it
+      // runs through its notehead as one level band.
+      if (span) {
+        sy = yForStep(span.step);
+        ey = sy;
+      }
       let run: TraceRun | undefined;
       for (let i = traceRuns.length - 1; i >= 0; i--) {
         const candidate = traceRuns[i];
@@ -1946,6 +1978,7 @@ export function GrandStaff({
         if (
           Math.abs(candidate.midi - midi) <= 1.2 &&
           candidate.spanFrom === (span?.from ?? -1) &&
+          candidate.spanStep === (span?.step ?? -1) &&
           sx - last.x >= -1 &&
           sx - last.x <= 3 &&
           Math.abs(sy - last.y) <= staffSpace * 0.75
@@ -1955,7 +1988,7 @@ export function GrandStaff({
         }
       }
       if (!run) {
-        run = { midi, points: [], levelSum: 0, segments: 0, spanFrom: span?.from ?? -1, spanTo: span?.traceTo ?? -1 };
+        run = { midi, points: [], levelSum: 0, segments: 0, spanFrom: span?.from ?? -1, spanTo: span?.traceTo ?? -1, spanStep: span?.step ?? -1 };
         traceRuns.push(run);
       }
       const last = run.points[run.points.length - 1];
@@ -1985,7 +2018,7 @@ export function GrandStaff({
       // a different kind of mark from a loud one (and a dot over it
       // stays clear).
       const thickness = compact
-        ? staffSpace * (0.6 + level * 0.07)
+        ? staffSpace * (0.64 + level * 0.04)
         : 2.8 + level * 2.6;
       // Join to the most recent sample carrying this pitch, not
       // only the immediately previous frame: the polyphonic
@@ -2029,7 +2062,7 @@ export function GrandStaff({
         let xEnd = x;
         let y0 = traceY(prevMidi);
         let y1 = traceY(midi);
-        let traceSpan: { from: number; traceTo: number } | null = null;
+        let traceSpan: { from: number; traceTo: number; step: number } | null = null;
         if (quantized) {
           const beat0 = traceBeat(prevPoint.t, prevMidi);
           const beat1 = traceBeat(point.t, midi);
@@ -2121,7 +2154,8 @@ export function GrandStaff({
         const existing = mergedRuns.find(
           (candidate) =>
             Math.abs(candidate.midi - run.midi) <= 1.2 &&
-            candidate.spanFrom === run.spanFrom,
+            candidate.spanFrom === run.spanFrom &&
+            candidate.spanStep === run.spanStep,
         );
         if (existing) {
           existing.points.push(...run.points);
@@ -2138,7 +2172,7 @@ export function GrandStaff({
         if (!first || !last || run.spanFrom < 0) continue;
         const startX = xForBeat(run.spanFrom);
         let endX = xForBeat(run.spanTo);
-        if (run.spanTo < quantized.endBeat - 1e-6) endX -= 3;
+        if (run.spanTo < quantized.endBeat - 1e-6) endX -= 2;
         for (const bx of traceBarlineXs) {
           if (bx > startX && bx < endX) endX = Math.min(endX, bx - 2.5);
         }
@@ -2162,7 +2196,9 @@ export function GrandStaff({
         const level = Math.min(1, run.levelSum / run.segments);
         g.strokeStyle = colorFor(run.midi);
         g.globalAlpha = 0.11 + level * 0.03;
-        g.lineWidth = staffSpace * (0.6 + level * 0.07);
+        // About two-thirds of a staff space, steady across the
+        // run so the band reads as one continuous ribbon.
+        g.lineWidth = staffSpace * (0.64 + level * 0.04);
         g.beginPath();
         run.points.forEach((point, index) => {
           const prev = run.points[index - 1];
@@ -2461,9 +2497,13 @@ export function GrandStaff({
               yForStep(28.6)
             : yForStep(18) + staffSpace * 0.9
           : staff === "bass"
-            ? // Mirror image: a stem-up bass stem stops below the
-              // treble staff's bottom line.
-              yForStep(29.4)
+            ? // Mirror image of the treble stem-down limit around
+              // middle C (step 28): a stem-up bass stem stops
+              // below middle C's ledger line, never reaching into
+              // the treble staff. (29.4 put it in the space below
+              // the treble staff, so a left-hand half note's stem
+              // read as entering the right hand's staff.)
+              yForStep(27.4)
             : yForStep(38) - staffSpace * 0.9;
       for (const beamGroup of beamGroups) {
         const groupNotes = beamGroup.flatMap((column) => column.notes);
@@ -2994,11 +3034,14 @@ export function GrandStaff({
           );
           g.restore();
         } else if (rest.durBeats >= 1) {
+          // Condensed a little more than the other rests: at 0.74
+          // the quarter rest's ink reached close to the previous
+          // note's stem. Its center stays on the beat.
           drawGlyph(
             MUSIC_GLYPHS.quarterRest,
             cx,
             middleY,
-            restScaleX,
+            glyphScale * 0.66,
             restScaleY,
             false,
             { forceOutline: true },
@@ -3078,13 +3121,15 @@ export function GrandStaff({
     // at the gap between the staves — then the opening barline
     // joining the two staves, then the clefs (U+1D11E / U+1D122).
     // The brace glyph's ink runs x 50..211, y 0..1000; it is drawn
-    // about 1.25 staff spaces wide with its right edge meeting the
-    // opening barline, and its outline stroked so the stroke has
-    // the weight of an engraved brace. Its cusp (the glyph's
-    // mid-height point) lands midway between the staves.
+    // about 0.9 staff spaces wide with its right edge meeting the
+    // opening barline, with only a hair of outline stroke — an
+    // engraved brace is a slender curve, and at 1.95 wide with a
+    // heavy stroke it read as a thick bracket dominating the
+    // clefs. Its cusp (the glyph's mid-height point) lands midway
+    // between the staves.
     g.fillStyle = colors.text;
     g.globalAlpha = compact ? 0.92 : 0.45;
-    const braceScaleX = glyphScale * 1.95;
+    const braceScaleX = glyphScale * 1.38;
     const braceInset = staffSpace * 0.16;
     drawGlyph(
       MUSIC_GLYPHS.brace,
@@ -3093,7 +3138,7 @@ export function GrandStaff({
       braceScaleX,
       (bassBottomY - trebleTopY - braceInset * 2) / 1000,
       false,
-      { forceOutline: true, strokeUnits: 18 },
+      { forceOutline: true, strokeUnits: 5 },
     );
     // Opening barline: one clear vertical through both staves,
     // from the treble's top line to the bass's bottom line, its
@@ -3139,10 +3184,15 @@ export function GrandStaff({
             sigX + (i - (digits.length - 1) / 2) * staffSpace * 1.05,
             centerY,
             // Digit ink is about 735 units tall and 475 wide:
-            // 0.67 makes it 2 spaces tall (half the staff),
-            // 0.52 condenses it to about 1 space wide.
+            // 0.64 makes it about 1.85 spaces tall — filling its
+            // half of the staff with a clear margin at the outer
+            // line (at 0.67 the lower digit's foot sat within a
+            // pixel of the bottom line and read as spilling past
+            // it, most visibly in the bass, where that line is the
+            // grand staff's outer edge). 0.52 condenses it to
+            // about 1 space wide.
             glyphScale * 0.52,
-            glyphScale * 0.67,
+            glyphScale * 0.64,
             false,
             { forceOutline: true, strokeUnits: 9 },
           );
@@ -3151,14 +3201,15 @@ export function GrandStaff({
       for (const topStep of [38, 26]) {
         const topY = yForStep(topStep);
         drawTimeSigNumber(quantized.beatsPerBar, topY + staffSpace);
-        // The bass staff's lower digit sits a hair higher than
-        // the exact lower-half center: at the grand staff's
-        // bottom line its stem otherwise reads as spilling a
-        // little below the staff. Raised this much, its bottom
-        // lands on the bottom line.
+        // The bass staff's lower digit sits a little higher than
+        // the exact lower-half center, so its foot ends clearly
+        // inside the bottom line instead of touching it — at the
+        // grand staff's outer edge a digit ending on the line
+        // reads as spilling below the staff (the treble's lower
+        // digit has the gap below it and needs no such lift).
         drawTimeSigNumber(
           4,
-          topY + staffSpace * (topStep === 26 ? 2.93 : 3),
+          topY + staffSpace * (topStep === 26 ? 2.92 : 3),
         );
       }
       g.globalAlpha = 1;
@@ -3169,24 +3220,26 @@ export function GrandStaff({
       // like the top-left of a score, clear of the clef's top
       // (the treble clef reaches above the staff at the left edge).
       const markX = scoreX0 - staffSpace * 0.3;
-      const markY = Math.max(13, trebleTopY - staffSpace * 0.62);
+      const markY = Math.max(15, trebleTopY - staffSpace * 0.55);
       g.fillStyle = colors.text;
       g.globalAlpha = 0.92;
       // The music font's quarter note, outline-drawn so the
       // head and stem keep their engraved shape at this size:
-      // at 0.35 it stands about 1.4 spaces tall, head to tip.
-      drawGlyph(MUSIC_GLYPHS.quarterNote, markX, markY, glyphScale * 0.35, undefined, false, {
+      // at 0.48 it stands about 1.9 spaces tall, head to tip —
+      // the size of a printed tempo mark against this staff
+      // (at 0.35 it read as a speck beside the digits).
+      drawGlyph(MUSIC_GLYPHS.quarterNote, markX, markY, glyphScale * 0.48, undefined, false, {
         forceOutline: true,
       });
       // The equals sign is drawn as two bars, not set as text: at
       // this size a text "=" collapsed into a hyphen and the mark
       // read as ♩-113. ♩ = 113, with air on both sides.
-      const eqX = markX + staffSpace * 0.5;
-      const eqW = staffSpace * 0.4;
+      const eqX = markX + staffSpace * 0.62;
+      const eqW = staffSpace * 0.44;
       const eqT = Math.max(1.2, staffSpace * 0.085);
       g.fillRect(eqX, markY - staffSpace * 0.14, eqW, eqT);
       g.fillRect(eqX, markY + staffSpace * 0.14 - eqT, eqW, eqT);
-      g.font = `700 ${Math.round(staffSpace * 0.62)}px Georgia, "Times New Roman", serif`;
+      g.font = `700 ${Math.round(staffSpace * 0.72)}px Georgia, "Times New Roman", serif`;
       g.textAlign = "left";
       g.textBaseline = "middle";
       g.fillText(
@@ -3283,7 +3336,6 @@ export function GrandStaff({
       aria-label="五線の上の音の高さの流れ"
     >
       <div className="flex h-6 shrink-0 items-center justify-between px-1">
-        <p className="text-[13px] font-medium tracking-wide text-[var(--dim)]">音の流れ</p>
         <p className="min-w-0 flex-1 truncate text-right text-[13px] tabular-nums text-[var(--accent)]">
           {noteLabel ? `今の音 ${noteLabel} あたり` : ""}
         </p>

@@ -515,13 +515,9 @@ export function App() {
   // on the bar itself. The grand staff is only a background image for
   // the flowing pitch bar, so it stays modest and faint; the coaching
   // words and the bar are the main elements. The overlay is absolutely
-  // positioned: swapping its contents (choices -> small chips ->
-  // segment words) never moves anything else.
+  // positioned: swapping its contents (choices -> segment words) never moves anything else.
   const panelStyle = {
     background: "color-mix(in srgb, var(--surface) 85%, transparent)",
-  } as const;
-  const chipStyle = {
-    background: "color-mix(in srgb, var(--surface) 68%, transparent)",
   } as const;
 
   const barOverlay: ReactNode =
@@ -568,31 +564,9 @@ export function App() {
       </div>
     ) : phase === "listening" || phase === "thinking" ? (
       <>
-        {/* While playing the choices shrink to small translucent chips in
-            the corner, so the flowing bars stay the main thing. */}
-        <div
-          className="absolute right-3 top-3 flex flex-wrap justify-end gap-1.5"
-          role="group"
-          aria-label="楽器の種類"
-        >
-          {MODE_OPTIONS.map((option) => (
-            <button
-              key={option.value}
-              type="button"
-              aria-pressed={mode === option.value}
-              disabled={phase === "thinking"}
-              onClick={() => setMode(option.value)}
-              style={mode === option.value ? undefined : chipStyle}
-              className={`min-h-8 rounded-full px-3 text-xs font-medium backdrop-blur-[2px] ${
-                mode === option.value
-                  ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                  : "text-[var(--dim)]"
-              }`}
-            >
-              {option.label}
-            </button>
-          ))}
-        </div>
+        {/* Once listening starts the instrument choices are gone:
+            the mode was picked before starting, and chips over the
+            flowing pitch bar only distract while playing. */}
         {latestSegment && (
           <div
             className="pointer-events-none absolute bottom-3 left-3 right-3 rounded-2xl border border-[var(--border)] px-5 py-3.5 backdrop-blur-[2px]"
@@ -624,7 +598,7 @@ export function App() {
          leaves much less height on a real device than in a desktop
          audit: fixed tall choices overflowed the bar and pushed the
          memo field half out of sight. Once listening starts the bar
-         takes over and the choices shrink to the corner chips above.
+         takes over and the choices disappear.
          The footprint is the same either way, so nothing else moves. */
       <div className="pointer-events-none absolute inset-0">
         <div
