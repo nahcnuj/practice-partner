@@ -71,6 +71,29 @@ export interface QuantizedOverlay {
   endBeat: number;
 }
 
+// The feedback score's standard size (user, 2026-12-13): a bar of
+// nothing but quarter notes in 4/4 is sized so that about two such
+// bars fit the width of a portrait (縦長) phone, past the clef and
+// time signature. That is the reference scale for the whole score —
+// a bar with finer notes still takes the wider spacing its contents
+// need (see scoreLayout in GrandStaff.tsx), it just does so at this
+// same px-per-unit, and a longer score scrolls sideways instead of
+// shrinking. The scale follows the viewport width only within a
+// band: never below the size the score had before this basis was
+// set (so a narrow phone keeps readable noteheads and shows a
+// little under two bars), and never so large that a landscape or
+// desktop width blows a quarter-note bar up — there, more bars
+// simply fit, at the same engraved size.
+export const QUARTER_ONLY_BAR_UNITS = 3.22; // 4 beats × 0.78 units + 0.1 trail pad
+const SCORE_CLEF_RESERVE_PX = 124; // brace + clefs + time signature + first-note inset
+const SCORE_PX_PER_UNIT_MIN = 31;
+const SCORE_PX_PER_UNIT_MAX = 38;
+export function scorePxPerUnit(viewportW: number): number {
+  const usableW = (viewportW > 0 ? viewportW : 350) - SCORE_CLEF_RESERVE_PX;
+  const twoQuarterBars = usableW / (2 * QUARTER_ONLY_BAR_UNITS);
+  return Math.min(SCORE_PX_PER_UNIT_MAX, Math.max(SCORE_PX_PER_UNIT_MIN, twoQuarterBars));
+}
+
 // Written notation for the feedback screen, following ordinary score
 // conventions for a grand staff:
 //  - each note belongs to one staff (middle C and above: treble,
