@@ -1,0 +1,1285 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { OneScreen, SafeAreaTopScrim } from "@hatch/space-sdk/client";
+import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import type { Actions } from "../../server/src/actions";
+import { api, type ApiResponse } from "./api";
+import {
+DEMO_DURATION_SEC,
+ListeningEngine,
+playDemo,
+type FeatureSummary,
+type ListenEvent,
+type LiveState,
+} from "./audio";
+import { GrandStaff, quantizeNotes } from "./GrandStaff";
+
+const FIELDS = actionFields<typeof Actions>();
+
+type Mode = "piano" | "band" | "voice" | "other";
+type Phase = "idle" | "requesting" | "listening" | "thinking" | "feedback" | "micError";
+type Session = ApiResponse<typeof api, "listSessions">["sessions"][number];
+type Feedback = ApiResponse<typeof api, "finishSession">["feedback"];
+type ShareState = "idle" | "sending" | "sent" | "error";
+
+// Mid-practice verbalization: words arrive without stopping the listening,
+// either at a phrase break (a few seconds of silence after real playing)
+// or after this much continuous playing, whichever comes first.
+const SEGMENT_MAX_SEC = 45;
+const SEGMENT_BREAK_SILENCE_SEC = 3.2;
+const SEGMENT_MIN_ONSETS = 8;
+const SEGMENT_MIN_SEC = 6;
+
+interface SegmentWords {
+  id: number;
+  index: number;
+  feedback: Feedback;
+  features: FeatureSummary;
+}
+
+function formatDuration(sec: number): string {
+  if (sec < 90) return `約${Math.round(sec)}秒`;
+  const min = Math.floor(sec / 60);
+  const rest = Math.round(sec % 60);
+  return rest > 0 ? `約${min}分${rest}秒` : `約${min}分`;
+}
+
+function formatClock(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+const MODE_OPTIONS: { value: Mode; label: string }[] = [
+  { value: "piano", label: "ピアノ" },
+  { value: "band", label: "軽音楽" },
+  { value: "voice", label: "声・発声" },
+  { value: "other", label: "その他" },
+];
+
+const MODE_LABEL: Record<Mode, string> = {
+  piano: "ピアノ",
+  band: "軽音楽",
+  voice: "声・発声",
+  other: "その他",
+};
+
+// "チャットで話す" handoff state. Delivery is only claimed once the
+// background agent confirms it reached the chat; until then it stays
+// "sending", and a failure (or a long silence) is shown with a re-send.
+function useChatShare() {
+  const [state, setState] = useState<ShareState>("idle");
+  const [error, setError] = useState<string | null>(null);
+  const timerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (timerRef.current != null) window.clearInterval(timerRef.current);
+    },
+    [],
+  );
+  const reset = useCallback(() => {
+    if (timerRef.current != null) window.clearInterval(timerRef.current);
+    timerRef.current = null;
+    setState("idle");
+    setError(null);
+  }, []);
+  const send = useCallback((sessionId: number) => {
+    if (timerRef.current != null) window.clearInterval(timerRef.current);
+    setState("sending");
+    setError(null);
+    const startedAt = Date.now();
+    api
+      .shareSessionToChat({ id: sessionId })
+      .then((data) => {
+        if (!data.ok || !data.attemptId) {
+          setState("error");
+          setError(data.error ?? "チャットへ渡せなかった。もう一度送ってみて。");
+          return;
+        }
+        const attemptId = data.attemptId;
+        timerRef.current = window.setInterval(() => {
+          if (Date.now() - startedAt > 120_000) {
+            if (timerRef.current != null) window.clearInterval(timerRef.current);
+            timerRef.current = null;
+            setState("error");
+            setError("届いたかどうか確認できなかった。もう一度送れるよ。");
+            return;
+          }
+          api
+            .getChatShareStatus({ attemptId })
+            .then((status) => {
+              if (status.status === "delivered") {
+                if (timerRef.current != null) window.clearInterval(timerRef.current);
+                timerRef.current = null;
+                setState("sent");
+              } else if (status.status === "failed" || status.status === "unknown") {
+                if (timerRef.current != null) window.clearInterval(timerRef.current);
+                timerRef.current = null;
+                setState("error");
+                setError("チャットに届かなかったみたい。もう一度送ってみて。");
+              }
+            })
+            .catch(() => undefined);
+        }, 3000);
+      })
+      .catch(() => {
+        setState("error");
+        setError("チャットへ渡せなかった。もう一度送ってみて。");
+      });
+  }, []);
+  return { state, error, send, reset };
+}
+
+export function App() {
+  const queryClient = useQueryClient();
+  const sessionsQuery = useQuery({
+    queryKey: ["sessions"],
+    queryFn: () => api.listSessions({ limit: 30 }),
+  });
+  const sessions = sessionsQuery.data?.sessions ?? [];
+  const songs = sessionsQuery.data?.songs ?? [];
+  const lastSession = sessions[0] ?? null;
+  const todaySec = sessions
+    .filter((s) => new Date(s.createdAt).toDateString() === new Date().toDateString())
+    .reduce((sum, s) => sum + s.durationSec, 0);
+
+  const [tab, setTab] = useState<"practice" | "records">("practice");
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [mode, setMode] = useState<Mode>("piano");
+  const [memo, setMemo] = useState("");
+  const [songsOpen, setSongsOpen] = useState(false);
+  const [bubble, setBubble] = useState<string | null>(null);
+  const [live, setLive] = useState<LiveState | null>(null);
+  // The last heard stretch, frozen on the pitch bar after finishing so
+  // the bar does not blank out under the feedback card.
+  const [finalLive, setFinalLive] = useState<LiveState | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [micError, setMicError] = useState<string | null>(null);
+  const [result, setResult] = useState<{
+    feedback: Feedback;
+    features: FeatureSummary;
+    source: "mic" | "demo";
+    saved: boolean;
+    sessionId: number | null;
+  } | null>(null);
+  const [pendingFeatures, setPendingFeatures] = useState<{
+    features: FeatureSummary;
+    source: "mic" | "demo";
+  } | null>(null);
+  const [segments, setSegments] = useState<SegmentWords[]>([]);
+  const [verbalizing, setVerbalizing] = useState(false);
+  const [failedSegment, setFailedSegment] = useState<FeatureSummary | null>(null);
+  const chatShare = useChatShare();
+  const shareState = chatShare.state;
+  const shareError = chatShare.error;
+
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const engineRef = useRef<ListeningEngine | null>(null);
+  const demoRef = useRef<{ stop: () => void } | null>(null);
+  const demoTimerRef = useRef<number | null>(null);
+  const sourceRef = useRef<"mic" | "demo">("mic");
+  const verbalizingRef = useRef(false);
+  const segmentIndexRef = useRef(0);
+  const lastSegmentAttemptRef = useRef(-100);
+  const runIdRef = useRef(0);
+  const segmentsRef = useRef<SegmentWords[]>([]);
+  segmentsRef.current = segments;
+  const liveRef = useRef<LiveState | null>(null);
+  liveRef.current = live;
+
+  const invalidate = useCallback(
+    () => queryClient.invalidateQueries({ queryKey: ["sessions"] }),
+    [queryClient],
+  );
+
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const memoRef = useRef(memo);
+  memoRef.current = memo;
+
+  const finishMutation = useMutation({
+    mutationFn: (args: { features: FeatureSummary; source: "mic" | "demo" }) =>
+      api.finishSession({
+        source: args.source,
+        mode: modeRef.current,
+        memo: memoRef.current.trim() ? memoRef.current.trim() : null,
+        features: args.features,
+      }),
+    onSuccess: (data, args) => {
+      setResult({
+        feedback: data.feedback,
+        features: args.features,
+        source: args.source,
+        saved: data.saved,
+        sessionId: data.session?.id ?? null,
+      });
+      setPendingFeatures(null);
+      chatShare.reset();
+      setPhase("feedback");
+      setBubble(null);
+      void invalidate();
+    },
+    onError: (_error, args) => {
+      setPendingFeatures(args);
+      setPhase("idle");
+      setNotice("声かけを作るところでつまずいてしまった。もう一度試すと、聴いた内容から言葉にできるよ。");
+    },
+  });
+
+  // One manual handoff to chat, only when the user taps for it (see
+  // useChatShare). Segments are never sent automatically.
+
+  // Ask for words about the segment just heard, while the microphone and
+  // the engine keep running. The segment boundary moves either way, so
+  // playing during the wait belongs to the next segment.
+  const verbalize = useCallback((features: FeatureSummary) => {
+    if (verbalizingRef.current) return;
+    verbalizingRef.current = true;
+    setVerbalizing(true);
+    setFailedSegment(null);
+    segmentIndexRef.current += 1;
+    const index = segmentIndexRef.current;
+    const runId = runIdRef.current;
+    const previous = segmentsRef.current[segmentsRef.current.length - 1];
+    api
+      .verbalizeSegment({
+        mode: modeRef.current,
+        memo: memoRef.current.trim() ? memoRef.current.trim() : null,
+        features,
+        segmentIndex: index,
+        previousNextStep: previous ? previous.feedback.nextStep : null,
+      })
+      .then((data) => {
+        if (runIdRef.current !== runId) return; // session already ended
+        setSegments((prev) => [...prev, { id: index, index, feedback: data.feedback, features }]);
+        setBubble(data.feedback.closing);
+      })
+      .catch(() => {
+        if (runIdRef.current !== runId) return;
+        setFailedSegment(features);
+      })
+      .finally(() => {
+        verbalizingRef.current = false;
+        setVerbalizing(false);
+      });
+  }, []);
+
+  const verbalizeNow = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine || verbalizingRef.current) return;
+    const features = engine.takeSegment();
+    if (!features) {
+      setBubble("もう少し聴かせて。あと少しで言葉にできるよ。");
+      return;
+    }
+    verbalize(features);
+  }, [verbalize]);
+
+  const cleanupAudio = useCallback(() => {
+    if (demoTimerRef.current != null) {
+      window.clearTimeout(demoTimerRef.current);
+      demoTimerRef.current = null;
+    }
+    demoRef.current?.stop();
+    demoRef.current = null;
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    const ctx = audioCtxRef.current;
+    audioCtxRef.current = null;
+    if (ctx && ctx.state !== "closed") void ctx.close().catch(() => undefined);
+  }, []);
+
+  useEffect(() => cleanupAudio, [cleanupAudio]);
+
+  const handleEvent = useCallback((event: ListenEvent) => {
+    if (event.kind === "sound") {
+      setBubble("うん、聴こえてる。そのままどうぞ。");
+    } else if (event.kind === "flow") {
+      setBubble(event.text);
+    } else if (event.kind === "resume") {
+      setBubble("戻ってきたね。その調子。");
+    }
+  }, []);
+
+  // Automatic verbalization while listening continues: at a phrase break,
+  // or after a good stretch of continuous playing. No tap needed.
+  useEffect(() => {
+    if (phase !== "listening" || !live || verbalizingRef.current) return;
+    const phraseBreak =
+      live.silenceSec >= SEGMENT_BREAK_SILENCE_SEC &&
+      live.segmentOnsetCount >= SEGMENT_MIN_ONSETS &&
+      live.segmentSec >= SEGMENT_MIN_SEC;
+    const longStretch =
+      live.segmentSec >= SEGMENT_MAX_SEC && live.segmentOnsetCount >= SEGMENT_MIN_ONSETS;
+    if (!phraseBreak && !longStretch) return;
+    if (live.elapsedSec - lastSegmentAttemptRef.current < 3) return;
+    lastSegmentAttemptRef.current = live.elapsedSec;
+    const features = engineRef.current?.takeSegment();
+    if (features) verbalize(features);
+  }, [live, phase, verbalize]);
+
+  const finishListening = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engineRef.current = null;
+    runIdRef.current += 1; // a segment still being worded is superseded by the whole-session words
+    const features = engine.stop();
+    const source = sourceRef.current;
+    setFinalLive(liveRef.current);
+    cleanupAudio();
+    setLive(null);
+
+    if (features.onsetCount < 3 || features.durationSec < 4) {
+      setPhase("idle");
+      setBubble(null);
+      setNotice(
+        source === "mic"
+          ? "音がほとんど拾えなかったみたい。スマホを楽器の近くに置いて、もう一度聴かせてみて。"
+          : "もう少し長く聴くと、声かけができるよ。",
+      );
+      return;
+    }
+    setNotice(null);
+    setPhase("thinking");
+    setBubble("うん、聴いたよ。少し言葉にするね。");
+    finishMutation.mutate({ features, source });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cleanupAudio]);
+
+  const startListening = useCallback(
+    async (source: "mic" | "demo") => {
+      setNotice(null);
+      setMicError(null);
+      setResult(null);
+      setLive(null);
+      setFinalLive(null);
+      setSegments([]);
+      setFailedSegment(null);
+      chatShare.reset();
+      segmentIndexRef.current = 0;
+      lastSegmentAttemptRef.current = -100;
+      runIdRef.current += 1;
+      sourceRef.current = source;
+      setPhase("requesting");
+      setBubble(source === "mic" ? "マイクを開くね…" : "デモの音を流すね。聴いてみるよ。");
+
+      try {
+        const AudioCtor =
+          window.AudioContext ??
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtor) throw new Error("no-audio-context");
+        const ctx = new AudioCtor();
+        audioCtxRef.current = ctx;
+        await ctx.resume();
+
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 8192; // long window: bass semitones need the frequency resolution
+        analyser.smoothingTimeConstant = 0.55;
+        const input = ctx.createGain();
+        input.connect(analyser);
+        const monitor = ctx.createGain();
+        monitor.gain.value = source === "demo" ? 0.85 : 0;
+        analyser.connect(monitor);
+        monitor.connect(ctx.destination);
+
+        if (source === "mic") {
+          if (!navigator.mediaDevices?.getUserMedia) throw new Error("no-mic-api");
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+          });
+          streamRef.current = stream;
+          const micSource = ctx.createMediaStreamSource(stream);
+          micSource.connect(input);
+        }
+
+        // Both hands / chords are detected polyphonically, except
+        // in voice practice where one sung line's harmonics would
+        // be mistaken for extra notes. The demo is piano, so it
+        // always listens polyphonically.
+        const engine = new ListeningEngine(
+          analyser,
+          ctx.sampleRate,
+          () => ctx.currentTime,
+          handleEvent,
+          setLive,
+          { polyphonic: source === "demo" || modeRef.current !== "voice" },
+        );
+        engineRef.current = engine;
+        engine.start();
+        setPhase("listening");
+        setBubble(
+          source === "mic"
+            ? "聴いてるよ。止めなくて大丈夫。フレーズの切れ目で言葉にするね。"
+            : "デモ演奏を聴いてるよ。止めずに、途中の切れ目でも言葉にするね。",
+        );
+
+        if (source === "demo") {
+          demoRef.current = playDemo(ctx, input);
+          demoTimerRef.current = window.setTimeout(() => finishListening(), DEMO_DURATION_SEC * 1000);
+        }
+      } catch (error) {
+        cleanupAudio();
+        engineRef.current = null;
+        const name = error instanceof DOMException ? error.name : "";
+        setPhase("micError");
+        setBubble(null);
+        setMicError(
+          name === "NotAllowedError" || name === "SecurityError"
+            ? "マイクの許可が出なかったみたい。ブラウザやアプリの設定で、この画面のマイクを許可してからもう一度試してみて。"
+            : name === "NotFoundError"
+              ? "マイクが見つからなかった。端末のマイクが使えるか確認してみて。"
+              : "マイクを開けなかった。少し置いてもう一度試すか、下のデモで雰囲気だけ見てみて。",
+        );
+      }
+    },
+    [cleanupAudio, finishListening, handleEvent],
+  );
+
+  const cancelListening = useCallback(() => {
+    engineRef.current?.stop();
+    engineRef.current = null;
+    runIdRef.current += 1;
+    setSegments([]);
+    setFailedSegment(null);
+    cleanupAudio();
+    setLive(null);
+    setFinalLive(null);
+    setBubble(null);
+    setPhase("idle");
+  }, [cleanupAudio]);
+
+  // The greeting never leads with a number, and never assumes an
+  // instrument verb: voice practice is not 弾く. It follows the mode
+  // the user has selected, so picking 声・発声 changes the words too.
+  const idleBubble =
+    todaySec >= 60
+      ? mode === "voice"
+        ? "今日ももう声を出したね。続きでも、短くても。"
+        : "今日ももう練習したね。続きでも、短くても。"
+      : lastSession
+        ? mode === "voice"
+          ? "おかえり。今日は短くても大丈夫。声を聴かせて。"
+          : "おかえり。今日は短くても大丈夫。聴かせて。"
+        : "はじめまして。好きなところだけでも。聴かせて。";
+
+  const latestSegment = segments[segments.length - 1] ?? null;
+  const barLive = live ?? finalLive;
+
+  // Feedback only: quantized noteheads over the raw bar, on the
+  // estimated beat grid. Wording keeps it an estimate, and the meter
+  // is only named when the accent pattern supported one.
+  const quantized = useMemo(
+    () => (phase === "feedback" && result ? quantizeNotes(result.features) : null),
+    [phase, result],
+  );
+  const staffCaption =
+    phase === "feedback" && result
+      ? quantized && result.features.tempoBpm != null
+        ? `楽譜は推定テンポ BPM ${Math.round(result.features.tempoBpm)} の拍に合わせて書いた目安だよ。${
+            quantized.beatsPerBar != null
+              ? `拍子記号と小節線は ${quantized.beatsPerBar}/4 拍子の推定。`
+              : "拍子ははっきり推定できなかったので、小節線は書いていないよ。"
+          }音がない側の譜表にも休符を書いてあるよ。薄い色の線は検出した音の高さそのままだよ。横にスクロールして全体を辿れるよ。`
+        : "テンポを推定できなかったので、音符の重ね表示はしていないよ。横にスクロールして全体を辿れるよ。"
+      : null;
+
+  // Every slot on the practice screen has a fixed height and only its
+  // contents swap, so starting, verbalizing, or finishing never moves
+  // anything the player is looking at.
+  const voiceSubline =
+    phase === "idle" && lastSession
+      ? `前回の次の一手：${lastSession.nextStep}`
+      : phase === "listening" || phase === "thinking"
+        ? `${MODE_LABEL[mode]}${memo.trim() ? `・${memo.trim()}` : ""}`
+        : phase === "feedback" && result
+          ? result.saved
+            ? "記録に残したよ"
+            : "デモのお試しだよ"
+          : "";
+
+  const statusText =
+    phase === "listening"
+      ? verbalizing
+        ? "言葉にしてる…聴き続けてるよ。止めなくて大丈夫。"
+        : failedSegment
+          ? "途中の声かけを作れなかった。下のボタンでもう一度試せるよ。"
+          : "止めなくて大丈夫。フレーズの切れ目で言葉にするよ。"
+      : phase === "thinking"
+        ? "聴いたところを言葉にしてるよ。"
+        : phase === "requesting"
+          ? "マイクを開いてるよ。"
+          : "止めなくて大丈夫。切れ目や45秒ほどで、聴きながら言葉にします。録音は残りません。";
+
+  // Everything that used to sit in a card under the pitch bar now floats
+  // on the bar itself. The grand staff is only a background image for
+  // the flowing pitch bar, so it stays modest and faint; the coaching
+  // words and the bar are the main elements. The overlay is absolutely
+  // positioned: swapping its contents (choices -> small chips ->
+  // segment words) never moves anything else.
+  const panelStyle = {
+    background: "color-mix(in srgb, var(--surface) 85%, transparent)",
+  } as const;
+  const chipStyle = {
+    background: "color-mix(in srgb, var(--surface) 68%, transparent)",
+  } as const;
+
+  const barOverlay: ReactNode =
+    phase === "feedback" ? null : notice ? (
+      <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4">
+        <div
+          className="pointer-events-auto w-full max-w-sm rounded-3xl border border-[var(--border)] px-5 py-4 text-center shadow-sm backdrop-blur-[2px]"
+          style={panelStyle}
+          aria-live="polite"
+        >
+          <p className="text-sm leading-relaxed">{notice}</p>
+          {pendingFeatures ? (
+            <button
+              type="button"
+              onClick={() => {
+                setNotice(null);
+                setPhase("thinking");
+                finishMutation.mutate(pendingFeatures);
+              }}
+              className="mt-3 min-h-11 rounded-full bg-[var(--accent)] px-6 text-sm font-medium text-[var(--on-accent)]"
+            >
+              もう一度、言葉にしてもらう
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              className="mt-3 min-h-11 rounded-full bg-[var(--surface-2)] px-6 text-sm text-[var(--dim)]"
+            >
+              わかった
+            </button>
+          )}
+        </div>
+      </div>
+    ) : phase === "micError" && micError ? (
+      <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4">
+        <div
+          className="pointer-events-auto w-full max-w-sm rounded-3xl border border-[var(--border)] px-5 py-4 text-center shadow-sm backdrop-blur-[2px]"
+          style={panelStyle}
+          role="alert"
+        >
+          <p className="text-sm leading-relaxed">{micError}</p>
+        </div>
+      </div>
+    ) : phase === "listening" || phase === "thinking" ? (
+      <>
+        {/* While playing the choices shrink to small translucent chips in
+            the corner, so the flowing bars stay the main thing. */}
+        <div
+          className="absolute right-3 top-3 flex flex-wrap justify-end gap-1.5"
+          role="group"
+          aria-label="楽器の種類"
+        >
+          {MODE_OPTIONS.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              aria-pressed={mode === option.value}
+              disabled={phase === "thinking"}
+              onClick={() => setMode(option.value)}
+              style={mode === option.value ? undefined : chipStyle}
+              className={`min-h-8 rounded-full px-3 text-xs font-medium backdrop-blur-[2px] ${
+                mode === option.value
+                  ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                  : "text-[var(--dim)]"
+              }`}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+        {latestSegment && (
+          <div
+            className="pointer-events-none absolute bottom-3 left-3 right-3 rounded-2xl border border-[var(--border)] px-5 py-3.5 backdrop-blur-[2px]"
+            style={panelStyle}
+            aria-label="途中の声かけ"
+            aria-live="polite"
+          >
+            <p className="text-[11px] font-medium tracking-wide text-[var(--dim)]">
+              途中の声かけ {latestSegment.index}・
+              {formatDuration(latestSegment.features.durationSec)}聴いたところ
+            </p>
+            <p className="font-voice mt-0.5 line-clamp-2 text-base leading-snug">
+              {latestSegment.feedback.heard}
+            </p>
+            <p className="mt-0.5 line-clamp-2 text-sm leading-snug text-[var(--dim)]">
+              次の一手：
+              <span className="text-[var(--text)]">{latestSegment.feedback.nextStep}</span>
+            </p>
+          </div>
+        )}
+      </>
+    ) : (
+      /* Before starting, the choice form is the main element and the
+         pitch bar is just its backdrop: the panel covers the bar's
+         whole area (an inset panel left staff lines and clefs peeking
+         out cut off at its edges on a real phone) and is nearly
+         opaque, so the staff is only a faint ghost behind it. Sizes
+         scale with the viewport height, because the shell's header
+         leaves much less height on a real device than in a desktop
+         audit: fixed tall choices overflowed the bar and pushed the
+         memo field half out of sight. Once listening starts the bar
+         takes over and the choices shrink to the corner chips above.
+         The footprint is the same either way, so nothing else moves. */
+      <div className="pointer-events-none absolute inset-0">
+        <div
+          className="pointer-events-auto flex h-full w-full rounded-3xl px-5 py-4 sm:px-7"
+          style={{
+            background: "color-mix(in srgb, var(--surface) 94%, transparent)",
+          }}
+        >
+          <div className="m-auto w-full max-w-[560px]">
+            {/* A folded combobox for the song: one line to type a new
+                name into, opening to the songs practiced before, which
+                pile up as more are added. The list overlays the mode
+                choices below it, so opening it moves nothing. Picking a
+                song fills the memo and selects that song's mode. */}
+            <div
+              className="relative w-full"
+              onBlur={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget)) {
+                  setSongsOpen(false);
+                }
+              }}
+            >
+              <input
+                {...FIELDS.finishSession.memo}
+                id="memo"
+                aria-label="曲名やメモ（任意）"
+                value={memo}
+                disabled={phase === "requesting"}
+                onChange={(event) => {
+                  setMemo(event.target.value);
+                  setSongsOpen(true);
+                }}
+                onFocus={() => setSongsOpen(true)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") setSongsOpen(false);
+                }}
+                placeholder="今日は何の練習？"
+                className="min-h-[clamp(50px,7.5dvh,60px)] w-full rounded-full border border-[var(--border)] bg-[var(--bg)] py-2 pl-5 pr-[7.5rem] text-[clamp(15px,2.3dvh,18px)] text-[var(--text)] placeholder:text-base placeholder:text-[var(--dim)]"
+              />
+              <button
+                type="button"
+                aria-expanded={songsOpen}
+                aria-label={
+                  songsOpen
+                    ? "これまでの曲の一覧を閉じる"
+                    : "これまでの曲から選ぶ"
+                }
+                disabled={phase === "requesting"}
+                onClick={() => setSongsOpen((open) => !open)}
+                className="absolute right-2 top-1/2 flex min-h-9 -translate-y-1/2 items-center gap-0.5 whitespace-nowrap rounded-full bg-[var(--surface-2)] px-2.5 text-xs text-[var(--dim)]"
+              >
+                これまで{songs.length}曲
+                <span aria-hidden>{songsOpen ? "▴" : "▾"}</span>
+              </button>
+              {songsOpen && (
+                <div
+                  className="absolute inset-x-0 top-full z-10 mt-2 max-h-[clamp(150px,26dvh,240px)] overflow-y-auto rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-2 shadow-lg"
+                  role="group"
+                  aria-label="これまでに練習した曲"
+                >
+                  <p className="px-3 pb-1 pt-1.5 text-xs text-[var(--dim)]">
+                    {songs.length > 0
+                      ? `これまでの曲・${songs.length}曲`
+                      : "これまでの曲"}
+                  </p>
+                  {songs.length === 0 ? (
+                    <p className="px-3 pb-2 text-sm leading-relaxed text-[var(--dim)]">
+                      曲名を入れて練習すると、ここに覚えていくよ。そのまま新しい曲名を入れても大丈夫。
+                    </p>
+                  ) : (
+                    (() => {
+                      const query = memo.trim();
+                      const shown = query
+                        ? songs.filter(
+                            (song) =>
+                              song.memo.includes(query) || song.memo === query,
+                          )
+                        : songs;
+                      if (shown.length === 0) {
+                        return (
+                          <p className="px-3 pb-2 text-sm leading-relaxed text-[var(--dim)]">
+                            新しい曲だね。そのまま練習を始めて大丈夫。
+                          </p>
+                        );
+                      }
+                      return shown.map((song) => {
+                        const selected = query === song.memo;
+                        return (
+                          <button
+                            key={song.memo}
+                            type="button"
+                            aria-pressed={selected}
+                            onClick={() => {
+                              setMemo(song.memo);
+                              setMode(song.mode);
+                              setSongsOpen(false);
+                            }}
+                            className={`flex min-h-11 w-full items-center justify-between gap-3 rounded-2xl px-3.5 text-left text-base ${
+                              selected
+                                ? "bg-[var(--accent-soft)] font-medium text-[var(--text)]"
+                                : "text-[var(--text)]"
+                            }`}
+                          >
+                            <span className="min-w-0 truncate">{song.memo}</span>
+                            <span className="shrink-0 text-xs text-[var(--dim)]">
+                              {MODE_LABEL[song.mode]}
+                              {song.count > 1 ? `・${song.count}回` : ""}
+                            </span>
+                          </button>
+                        );
+                      });
+                    })()
+                  )}
+                </div>
+              )}
+            </div>
+            <div
+              className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4"
+              role="group"
+              aria-label="楽器の種類"
+            >
+              {MODE_OPTIONS.map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-pressed={mode === option.value}
+                  disabled={phase === "requesting"}
+                  onClick={() => setMode(option.value)}
+                  className={`min-h-[clamp(50px,7.5dvh,60px)] whitespace-nowrap rounded-full px-4 text-[clamp(16px,2.5dvh,19px)] font-medium ${
+                    mode === option.value
+                      ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                      : "bg-[var(--surface-2)] text-[var(--dim)]"
+                  }`}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+
+
+  return (
+    <div className="bg-[var(--bg)] text-[var(--text)]">
+      <SafeAreaTopScrim backgroundColor="var(--bg)" />
+      <OneScreen className="px-5">
+        {/* Practice fits one screen without scrolling; the feedback
+            (振り返り) and the records list scroll. */}
+        <OneScreen.Fill scroll={tab === "records" || phase === "feedback"} className="min-h-0">
+          {tab === "practice" ? (
+            <main
+              className={
+                phase === "feedback"
+                  ? "flex flex-col items-center pb-4 pt-2"
+                  : "flex h-full min-h-0 flex-col items-center justify-center pt-2"
+              }
+            >
+              {/* Companion's voice: fixed slot, text swaps in place. */}
+              {/* No fixed height on the subline itself: h-8 plus
+                  line-clamp-2 painted a half-visible third line on a
+                  real phone. The slot is fixed; inside it the previous
+                  next step gets up to three full lines. */}
+              <section
+                aria-live="polite"
+                className="flex h-[clamp(104px,15dvh,128px)] w-full max-w-md shrink-0 flex-col items-center justify-center overflow-hidden px-2 text-center"
+              >
+                <p className="font-voice line-clamp-2 text-xl leading-snug">
+                  {bubble ?? (phase === "feedback" ? "聴かせてくれてありがとう。" : idleBubble)}
+                </p>
+                <p className="mt-1 line-clamp-3 text-xs leading-relaxed text-[var(--dim)]">
+                  {voiceSubline}
+                </p>
+              </section>
+
+              <GrandStaff
+                staffGapSteps={0}
+                live={barLive}
+                active={phase === "listening"}
+                compact={phase === "feedback"}
+                quantized={quantized}
+                caption={staffCaption}
+                noteLabel={phase === "listening" ? (live?.noteLabel ?? null) : null}
+                placeholder={
+                  phase === "listening"
+                    ? mode === "voice"
+                      ? "声を出すと、音の高さが流れていくよ"
+                      : "弾き始めると、音の高さが流れていくよ"
+                    : null
+                }
+              >
+                {barOverlay}
+              </GrandStaff>
+
+              {phase === "feedback" && result ? (
+                <section className="mt-3 flex w-full max-w-md flex-col rounded-3xl bg-[var(--surface)] px-5 py-4">
+                  {result.source === "demo" && (
+                    <p className="mb-2 text-center text-xs text-[var(--dim)]">
+                      デモの音でのお試しです（記録には残りません）
+                    </p>
+                  )}
+                  {result.features.pitchContour && (
+                    <p className="mb-3 rounded-2xl bg-[var(--surface-2)] px-4 py-3 text-sm leading-relaxed">
+                      <span className="font-medium text-[var(--dim)]">音程の流れ　</span>
+                      {result.features.pitchContour}
+                    </p>
+                  )}
+                  <p className="font-voice leading-relaxed">{result.feedback.heard}</p>
+                  <div className="mt-2 rounded-2xl bg-[var(--accent-soft)] px-4 py-2">
+                    <p className="text-xs font-medium tracking-wide text-[var(--dim)]">次の一手</p>
+                    <p className="font-voice mt-1 leading-relaxed">{result.feedback.nextStep}</p>
+                  </div>
+                  <p className="font-voice mt-2 leading-relaxed text-[var(--dim)]">
+                    {result.feedback.closing}
+                  </p>
+
+                  <ul className="mt-2 flex flex-wrap gap-1.5" aria-label="聴いた要約">
+                    <li className="rounded-full bg-[var(--surface-2)] px-3 py-1 text-xs">
+                      {formatDuration(result.features.durationSec)}
+                    </li>
+                    <li className="rounded-full bg-[var(--surface-2)] px-3 py-1 text-xs">
+                      一番長い流れ {formatDuration(result.features.longestStretchSec)}
+                    </li>
+                    {result.features.tempoBpm != null && (
+                      <li className="rounded-full bg-[var(--surface-2)] px-3 py-1 text-xs">
+                        テンポの目安 BPM {Math.round(result.features.tempoBpm)}
+                      </li>
+                    )}
+                  </ul>
+
+                  {segments.length > 0 && (
+                    <div className="mt-4">
+                      <p className="text-xs font-medium tracking-wide text-[var(--dim)]">
+                        途中の声かけ
+                      </p>
+                      <ul className="mt-2 flex flex-col gap-3">
+                        {segments.map((segment) => (
+                          <li key={segment.id} className="border-t border-[var(--border)] pt-3">
+                            {segment.features.pitchContour && (
+                              <p className="text-sm leading-relaxed text-[var(--dim)]">
+                                音程の流れ：{segment.features.pitchContour}
+                              </p>
+                            )}
+                            <p className="font-voice mt-1 leading-relaxed">
+                              {segment.feedback.heard}
+                            </p>
+                            <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
+                              次の一手：
+                              <span className="text-[var(--text)]">
+                                {segment.feedback.nextStep}
+                              </span>
+                            </p>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  <div className="mt-4 flex shrink-0 flex-col gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void startListening(result.source)}
+                      className="min-h-12 rounded-full bg-[var(--accent)] px-6 font-medium text-[var(--on-accent)]"
+                    >
+                      もう一度練習する
+                    </button>
+                    {result.sessionId != null && (
+                      <button
+                        type="button"
+                        disabled={shareState === "sending" || shareState === "sent"}
+                        onClick={() => {
+                          if (result.sessionId != null) chatShare.send(result.sessionId);
+                        }}
+                        className="min-h-12 rounded-full bg-[var(--accent-soft)] px-6 text-[var(--text)] disabled:opacity-70"
+                      >
+                        {shareState === "sent"
+                          ? "チャットに届いたよ"
+                          : shareState === "sending"
+                            ? "チャットへ渡してる…届いたら知らせるね"
+                            : shareState === "error"
+                              ? "もう一度チャットへ送る"
+                              : "この要約をチャットで話す"}
+                      </button>
+                    )}
+                    <p className="h-5 text-center text-xs text-[var(--dim)]" aria-live="polite">
+                      {shareState === "sent"
+                        ? "サイドチャットで声をかけるね。そちらで話そう。"
+                        : shareState === "error"
+                          ? (shareError ?? "")
+                          : shareState === "sending"
+                            ? "受け渡しを確認してるよ。少し待ってね。"
+                            : ""}
+                    </p>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setResult(null);
+                          setPhase("idle");
+                        }}
+                        className="min-h-11 flex-1 rounded-full bg-[var(--surface-2)] px-4 text-[var(--dim)]"
+                      >
+                        今日はここまで
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTab("records")}
+                        className="min-h-11 flex-1 rounded-full bg-[var(--surface-2)] px-4 text-sm text-[var(--dim)]"
+                      >
+                        記録タブで見る
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              ) : (
+                <>
+                  {/* The one tap. Same size in every phase; the rings are
+                      still — nothing pulses or scales while playing. */}
+                  <section className="mt-2 flex shrink-0 flex-col items-center">
+                    <div
+                      className="relative flex items-center justify-center"
+                      style={{ width: "min(40vw, 164px, 19dvh)", aspectRatio: "1" }}
+                    >
+                      <div
+                        aria-hidden
+                        className="absolute rounded-full bg-[var(--accent-soft)]"
+                        style={{ width: "91%", height: "91%" }}
+                      />
+                      <div
+                        aria-hidden
+                        className="absolute rounded-full border border-[var(--border)]"
+                        style={{ width: "80%", height: "80%" }}
+                      />
+                      {phase === "thinking" ? (
+                        <div
+                          role="status"
+                          className="font-voice relative flex h-[72%] w-[72%] items-center justify-center rounded-full bg-[var(--surface)] text-center text-lg text-[var(--dim)]"
+                        >
+                          言葉にしてる…
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label={
+                            phase === "listening"
+                              ? "練習を終えて、全体の声かけをもらう"
+                              : phase === "requesting"
+                                ? "マイクを開いています"
+                                : "練習を始める。ワンタップで聴き始めます"
+                          }
+                          disabled={phase === "requesting"}
+                          onClick={() =>
+                            phase === "listening" ? finishListening() : void startListening("mic")
+                          }
+                          className="relative flex h-[72%] w-[72%] flex-col items-center justify-center gap-1 rounded-full bg-[var(--accent)] text-[var(--on-accent)] shadow-md disabled:opacity-70"
+                        >
+                          {phase === "listening" ? (
+                            <>
+                              <span className="font-voice whitespace-nowrap text-[clamp(24px,3.6dvh,30px)]">
+                                ここまで
+                              </span>
+                              <span className="text-sm tabular-nums opacity-80">
+                                {formatClock(live?.elapsedSec ?? 0)} 聴いてる
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <span className="font-voice text-center text-[clamp(22px,3.4dvh,27px)] leading-[1.25]">
+                                練習を
+                                <br />
+                                始める
+                              </span>
+                              {phase === "requesting" && (
+                                <span className="whitespace-nowrap text-xs opacity-85">
+                                  マイクを開くね…
+                                </span>
+                              )}
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  </section>
+
+                  {/* Status line: fixed height, wording swaps only. */}
+                  <div className="mt-1.5 flex h-9 w-full max-w-md shrink-0 items-center justify-center overflow-hidden px-2">
+                    <p className="line-clamp-2 text-center text-xs leading-snug text-[var(--dim)]" aria-live="polite">
+                      {statusText}
+                    </p>
+                  </div>
+
+                  {/* Controls row: fixed height in every phase. */}
+                  <div className="mt-1 flex h-11 shrink-0 items-center justify-center gap-2">
+                    {phase === "listening" ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            failedSegment && !verbalizing ? verbalize(failedSegment) : verbalizeNow()
+                          }
+                          disabled={verbalizing}
+                          className="min-h-11 rounded-full bg-[var(--surface)] px-5 text-sm text-[var(--text)] disabled:opacity-60"
+                        >
+                          {failedSegment && !verbalizing
+                            ? "もう一度、言葉にして"
+                            : "止めずに、今のところを言葉にして"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={cancelListening}
+                          className="min-h-11 px-2 text-sm text-[var(--dim)] underline underline-offset-4"
+                        >
+                          やめる
+                        </button>
+                      </>
+                    ) : phase === "idle" || phase === "micError" ? (
+                      <button
+                        type="button"
+                        onClick={() => void startListening("demo")}
+                        className="min-h-11 rounded-full bg-[var(--surface)] px-6 text-sm text-[var(--dim)]"
+                      >
+                        マイクなしで試す（デモの音）
+                      </button>
+                    ) : null}
+                  </div>
+                </>
+              )}
+            </main>
+          ) : (
+            <section className="mx-auto max-w-md pb-6 pt-3" aria-label="これまでの練習の記録">
+              <div className="flex items-baseline justify-between">
+                <h2 className="font-voice text-lg">これまでの練習</h2>
+                {sessionsQuery.data && sessionsQuery.data.totalSessions > 0 && (
+                  <p className="text-sm text-[var(--dim)]">
+                    {sessionsQuery.data.totalSessions}回・約{sessionsQuery.data.totalMinutes}分
+                  </p>
+                )}
+              </div>
+
+              {sessionsQuery.isPending && <p className="mt-4 text-sm text-[var(--dim)]">読み込んでる…</p>}
+              {sessionsQuery.isError && (
+                <div className="mt-4 rounded-2xl bg-[var(--surface)] px-5 py-4">
+                  <p className="text-sm">記録を読み込めなかった。</p>
+                  <button
+                    type="button"
+                    onClick={() => void sessionsQuery.refetch()}
+                    className="mt-2 min-h-11 rounded-full bg-[var(--surface-2)] px-5 text-sm"
+                  >
+                    もう一度読み込む
+                  </button>
+                </div>
+              )}
+              {sessionsQuery.data && sessions.length === 0 && (
+                <p className="mt-4 rounded-2xl bg-[var(--surface)] px-5 py-5 text-center text-sm leading-relaxed text-[var(--dim)]">
+                  まだ記録はないよ。最初の1回は、30秒でも十分。
+                  <br />
+                  練習タブのボタンを押して、そのまま弾いてみて。
+                </p>
+              )}
+
+              <ul className="mt-4 flex flex-col gap-3">
+                {sessions.map((session) => (
+                  <SessionCard key={session.id} session={session} onChanged={invalidate} />
+                ))}
+              </ul>
+            </section>
+          )}
+        </OneScreen.Fill>
+
+        <nav className="grid shrink-0 grid-cols-2 gap-2 py-2" aria-label="画面の切り替え">
+          {(
+            [
+              { value: "practice", label: "練習" },
+              { value: "records", label: "記録" },
+            ] as const
+          ).map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              aria-pressed={tab === option.value}
+              onClick={() => setTab(option.value)}
+              className={`min-h-12 rounded-full text-sm font-medium ${
+                tab === option.value
+                  ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                  : "bg-[var(--surface)] text-[var(--dim)]"
+              }`}
+            >
+              {option.label}
+            </button>
+          ))}
+        </nav>
+      </OneScreen>
+    </div>
+  );
+}
+
+function SessionCard({ session, onChanged }: { session: Session; onChanged: () => Promise<unknown> }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(session.memo ?? "");
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const chatShare = useChatShare();
+  const shareState = chatShare.state;
+  const shareError = chatShare.error;
+
+  const updateMemo = useMutation({
+    mutationFn: (memo: string) => api.updateMemo({ id: session.id, memo }),
+    onSuccess: async () => {
+      setEditing(false);
+      setError(null);
+      await onChanged();
+    },
+    onError: () => setError("メモを保存できなかった。もう一度試してみて。"),
+  });
+  const deleteSession = useMutation({
+    mutationFn: () => api.deleteSession({ id: session.id }),
+    onSuccess: async () => {
+      setError(null);
+      await onChanged();
+    },
+    onError: () => setError("消せなかった。もう一度試してみて。"),
+  });
+
+  const date = new Date(session.createdAt);
+  const dateLabel = date.toLocaleString("ja-JP", {
+    month: "numeric",
+    day: "numeric",
+    weekday: "short",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+
+  return (
+    <li className="rounded-3xl bg-[var(--surface)] px-5 py-4">
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm">
+        <span className="font-medium">{dateLabel}</span>
+        <span className="text-[var(--dim)]">{MODE_LABEL[session.mode]}</span>
+        <span className="text-[var(--dim)]">{formatDuration(session.durationSec)}</span>
+        {session.memo && !editing && <span className="text-[var(--accent)]">{session.memo}</span>}
+      </div>
+
+      {session.pitchContour && (
+        <p className="mt-3 rounded-2xl bg-[var(--surface-2)] px-4 py-2.5 text-sm leading-relaxed">
+          <span className="font-medium text-[var(--dim)]">音程の流れ　</span>
+          {session.pitchContour}
+        </p>
+      )}
+      <p className="font-voice mt-3 leading-loose">{session.heard}</p>
+      <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">
+        次の一手：<span className="text-[var(--text)]">{session.nextStep}</span>
+      </p>
+
+      {editing ? (
+        <form
+          className="mt-3 flex gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            updateMemo.mutate(draft.trim());
+          }}
+        >
+          <label htmlFor={`memo-${session.id}`} className="sr-only">
+            曲名やメモ
+          </label>
+          <input
+            {...FIELDS.updateMemo.memo}
+            id={`memo-${session.id}`}
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            placeholder="曲名やメモ"
+            className="min-h-11 min-w-0 flex-1 rounded-full border border-[var(--border)] bg-[var(--bg)] px-4 text-sm"
+          />
+          <button
+            type="submit"
+            disabled={updateMemo.isPending}
+            className="min-h-11 shrink-0 rounded-full bg-[var(--accent)] px-5 text-sm font-medium text-[var(--on-accent)] disabled:opacity-60"
+          >
+            保存
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setDraft(session.memo ?? "");
+              setEditing(false);
+            }}
+            className="min-h-11 shrink-0 rounded-full bg-[var(--surface-2)] px-4 text-sm text-[var(--dim)]"
+          >
+            やめる
+          </button>
+        </form>
+      ) : confirmingDelete ? (
+        <div className="mt-3 flex items-center gap-2">
+          <p className="text-sm text-[var(--dim)]">この記録を消す？</p>
+          <button
+            type="button"
+            disabled={deleteSession.isPending}
+            onClick={() => deleteSession.mutate()}
+            className="min-h-11 rounded-full bg-red-700 px-5 text-sm font-medium text-white disabled:opacity-60"
+          >
+            消す
+          </button>
+          <button
+            type="button"
+            onClick={() => setConfirmingDelete(false)}
+            className="min-h-11 rounded-full bg-[var(--surface-2)] px-4 text-sm text-[var(--dim)]"
+          >
+            やめる
+          </button>
+        </div>
+      ) : (
+        <div className="mt-2 flex flex-wrap gap-1">
+          <button
+            type="button"
+            disabled={shareState === "sending" || shareState === "sent"}
+            onClick={() => chatShare.send(session.id)}
+            className="min-h-11 px-3 text-sm text-[var(--accent)] underline underline-offset-4 disabled:opacity-60"
+          >
+            {shareState === "sent"
+              ? "チャットに届いたよ"
+              : shareState === "sending"
+                ? "チャットへ渡してる…"
+                : shareState === "error"
+                  ? "もう一度チャットへ送る"
+                  : "チャットで話す"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setEditing(true)}
+            className="min-h-11 px-3 text-sm text-[var(--dim)] underline underline-offset-4"
+          >
+            メモを編集
+          </button>
+          <button
+            type="button"
+            onClick={() => setConfirmingDelete(true)}
+            className="min-h-11 px-3 text-sm text-[var(--dim)] underline underline-offset-4"
+          >
+            記録を消す
+          </button>
+        </div>
+      )}
+      <p className="h-5 text-xs text-[var(--dim)]" aria-live="polite">
+        {shareState === "sent"
+          ? "サイドチャットで声をかけるね。そちらで話そう。"
+          : shareState === "error"
+            ? (shareError ?? "")
+            : shareState === "sending"
+              ? "受け渡しを確認してるよ。少し待ってね。"
+              : ""}
+      </p>
+      {error && (
+        <p role="alert" className="mt-2 text-sm text-red-600 dark:text-red-400">
+          {error}
+        </p>
+      )}
+    </li>
+  );
+}

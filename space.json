@@ -1,0 +1,8 @@
+{
+  "description": "A one-tap music practice companion that listens through the smartphone or tablet microphone and gives encouraging coaching suggestions.",
+  "entry": "client/dist/index.html",
+  "name": "練習相手",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "lian-xi-xiang-shou"
+}

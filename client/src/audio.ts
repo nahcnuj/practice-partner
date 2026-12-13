@@ -1,0 +1,2026 @@
+// On-device listening: translates microphone sound into a small summary
+// (onsets, pauses, register balance, pulse) plus a live stream of plain
+// words. Audio itself is never recorded or sent anywhere.
+
+export interface FeatureSummary {
+  durationSec: number;
+  onsetCount: number;
+  pauseCount: number;
+  longestPauseSec: number;
+  longestStretchSec: number;
+  lowRatio: number;
+  highRatio: number;
+  tempoBpm: number | null;
+  intervalCv: number | null;
+  dynamicsCv: number | null;
+  firstSoundDelaySec: number;
+  // Pitch contour in words: the representative pitch of each note (an
+  // approximate note name) and how it moved — same pitch repeated,
+  // creeping up, stepping down. This is what lets the companion answer
+  // "was that the same note over and over, or rising little by little?"
+  pitchContour: string | null;
+  // Cleaned per-note representative pitches (session-relative start
+  // times), so the feedback screen can lay quantized noteheads over
+  // the raw pitch bar. Estimates, like the contour words.
+  notes: { midi: number; start: number; dur: number }[];
+  // Meter estimate from accent periodicity; null when the accents do
+  // not support one. The UI must not state a meter without it.
+  meter: { beatsPerBar: number; confidence: number; phase: number } | null;
+}
+
+export interface ListenEvent {
+  id: number;
+  atSec: number;
+  text: string;
+  kind: "sound" | "resume" | "flow" | "low" | "high";
+}
+
+export interface LiveState {
+  elapsedSec: number;
+  level: number; // 0..1
+  sounding: boolean;
+  onsetCount: number;
+  pauseCount: number;
+  noteLabel: string | null;
+  // Dominant pitch as a fractional MIDI number, for the flowing pitch bar.
+  midi: number | null;
+  // Every pitch sounding right now (both hands, chords included), as
+  // rounded MIDI numbers. The bar draws one line per pitch, so a left
+  // hand under a right-hand melody stays visible instead of being
+  // blurred into whichever single pitch happened to dominate.
+  midis: number[];
+  history: {
+    t: number;
+    rms: number;
+    onset: boolean;
+    midi: number | null;
+    midis: number[];
+  }[];
+  // Current not-yet-verbalized segment, so the UI can ask for words at a
+  // phrase break (or after a while) without stopping the listening.
+  segmentSec: number;
+  segmentOnsetCount: number;
+  silenceSec: number;
+}
+
+const NOTE_NAMES = ["ド", "ド♯", "レ", "レ♯", "ミ", "ファ", "ファ♯", "ソ", "ソ♯", "ラ", "ラ♯", "シ"];
+
+function noteName(midi: number): string {
+  const rounded = Math.round(midi);
+  const name = NOTE_NAMES[((rounded % 12) + 12) % 12] ?? "";
+  return `${name}${Math.floor(rounded / 12) - 1}`;
+}
+
+export interface NoteEvent {
+  midi: number; // representative (median) pitch, rounded
+  drift: number; // semitones from the start of the note to its end
+  dur: number; // seconds this segment lasted
+  start: number; // seconds from session start
+  // Peak fundamental amplitude for polyphonically detected notes;
+  // used to tell a real soft note from a leakage shadow.
+  strength?: number;
+}
+
+function relationWord(diff: number): string {
+  const abs = Math.abs(diff);
+  if (abs === 0) return "同じ高さ";
+  const size =
+    abs === 1
+      ? "半音"
+      : abs === 2
+        ? "全音"
+        : abs <= 4
+          ? "3度くらい"
+          : abs <= 7
+            ? "4〜5度くらい"
+            : abs <= 11
+              ? "6〜7度くらい"
+              : abs <= 13
+                ? "1オクターブくらい"
+                : "1オクターブ以上";
+  return `${size}${diff > 0 ? "上がる" : "下がる"}`;
+}
+
+// Turn per-note representative pitches into a short Japanese contour:
+// the note-name sequence plus the overall shape (repeated same pitch,
+// gradually rising, ...). Approximate by design — the dominant pitch of
+// a chord or a voice with vibrato is an estimate, and the words say so.
+//
+// Before any words are made, the note list is cleaned. A sung
+// descending scale (ドシラソファミレド) once came out as
+// ミ3→ド♯5→ソ3→ラ3→ド4→シ2→ド4→ラ3→ラ♯3↘ミ3→… — attack transients
+// split one note into a short phantom, a harmonic read an octave-plus
+// too high, the next note read an octave too low (シ2 for シ3), and a
+// legato transition was reported as one note sliding. The cleaning
+// below is aimed at exactly those failure modes, in order:
+//   1. fold a note back by whole octaves when that lands it next to
+//      its neighbours (harmonic / subharmonic misread, not a leap);
+//   2. drop short notes that sit far from both neighbours (attack
+//      transients and other brief outliers);
+//   3. merge neighbours that are the same pitch split by a spurious
+//      onset, while keeping genuine repeats (starts far enough apart);
+//   4. a "drift" wider than a fourth is a missed note change, not a
+//      slide: keep the starting pitch and drop the slide label.
+export function cleanNoteEvents(rawNotes: NoteEvent[]): NoteEvent[] {
+  let notes = rawNotes.map((note) => ({ ...note }));
+
+  // 1. Octave folding against the neighbours. A note at least 9
+  // semitones from the surrounding phrase that folds by whole
+  // octaves to within a few semitones of it is a harmonic or
+  // subharmonic misread (ミ4 decaying into ミ2), not a leap.
+  //
+  // The reference is the plain median of the two nearest notes on
+  // each side. The old reference — a duration-weighted median of
+  // the two immediate neighbours — let one long low fragment
+  // dominate the weighting and drag the good notes next to it down
+  // to meet it (ファ4→ファ2 because the ミ2 after it was long), and
+  // cleaning an already-cleaned list changed it again, so the
+  // written score and the verbalized contour disagreed. A median
+  // over four neighbours cannot be captured by one fragment, and
+  // the result is stable under re-cleaning.
+  //
+  // But two low fragments can still capture that median: in the
+  // demo, the melody's ド5 sat between two ソ4s, yet the notes two
+  // places away were a bass fragment and a bass note (ド2・ラ2),
+  // the four-neighbour median landed far below the melody, and
+  // ド5 was folded down to ド4 — while the raw pitch trace, which
+  // is never folded, stayed at ド5, so the written notehead sat an
+  // octave under its own trace. A note connected to an immediate
+  // neighbour within a fifth is part of the melodic line, not an
+  // isolated octave misread (a misread sits about an octave from
+  // the notes on both sides), so such a note is never folded.
+  //
+  // A note that opens a phrase after a real gap is never folded:
+  // a low note entering after silence is accompaniment or a new
+  // phrase in the bass, and it belongs in the bass staff as played.
+  if (notes.length >= 3) {
+    const original = notes.map((note) => ({ ...note }));
+    notes = notes.map((note, i) => {
+      const prev = original[i - 1];
+      if (prev && note.start - (prev.start + prev.dur) > 1.6) return note;
+      const next = original[i + 1];
+      const connected =
+        (prev != null && Math.abs(note.midi - prev.midi) <= 7) ||
+        (next != null &&
+          next.start - (note.start + note.dur) <= 1.6 &&
+          Math.abs(note.midi - next.midi) <= 7);
+      if (connected) return note;
+      const neighbourMidis = [i - 2, i - 1, i + 1, i + 2]
+        .map((idx) => original[idx]?.midi)
+        .filter((midi): midi is number => midi != null);
+      const ref = median(neighbourMidis);
+      if (ref == null) return note;
+      const diff = note.midi - ref;
+      if (Math.abs(diff) < 9) return note;
+      // Prefer the smallest fold that lands near the phrase:
+      // choosing the mathematically closest fold can overshoot by
+      // an extra octave (ド♯5 folding past ド♯4 to ド♯3).
+      let bestShift = 0;
+      let bestAbs = Math.abs(diff);
+      for (const octaves of [-1, 1, -2, 2, -3, 3]) {
+        const folded = Math.abs(note.midi + octaves * 12 - ref);
+        if (folded <= 5 && Math.abs(diff) - folded >= 7) {
+          bestAbs = folded;
+          bestShift = octaves * 12;
+          break;
+        }
+        if (folded < bestAbs) {
+          bestAbs = folded;
+          bestShift = octaves * 12;
+        }
+      }
+      const gain = Math.abs(diff) - bestAbs;
+      if (bestShift !== 0 && bestAbs <= 5 && gain >= 7) {
+        return { ...note, midi: note.midi + bestShift };
+      }
+      return note;
+    });
+  }
+
+  // 2. Short outliers: brief, and far from both sides. A real short
+  // passing note sits between its neighbours, so it is kept. The
+  // duration bar stays below a sixteenth at a moderate tempo
+  // (~0.13s): a genuine sixteenth that leaps away from both
+  // neighbours is a played note, not a transient, and dropping it
+  // is what made a four-sixteenth figure collapse.
+  notes = notes.filter((note, i) => {
+    const prev = notes[i - 1];
+    const next = notes[i + 1];
+    if (!prev || !next) return true;
+    const farFromBoth =
+      Math.abs(note.midi - prev.midi) > 4 && Math.abs(note.midi - next.midi) > 4;
+    if (!farFromBoth) return true;
+    if (note.dur < 0.11) return false;
+    return !(note.dur < 0.16 && Math.abs(prev.midi - next.midi) <= 7);
+  });
+
+  // 4 (before merging, so a sanitized pitch can merge): wide drift.
+  // The median of a transition segment is usually the middle note it
+  // passed through, so keep it and only drop the slide label.
+  notes = notes.map((note) =>
+    Math.abs(note.drift) > 4 ? { ...note, drift: 0 } : note,
+  );
+
+  // 3. Merge spurious splits. Same pitch with starts close together
+  // is one sustained note an onset detector chopped up; the same
+  // pitch returning after a real gap is a repeat and stays counted.
+  // A sliver within a semitone is absorbed likewise — but only a
+  // sliver: a semitone step between two sixteenths (ミ→ファ) is
+  // two played notes, and absorbing either one erases it.
+  const merged: NoteEvent[] = [];
+  for (const note of notes) {
+    const prev = merged[merged.length - 1];
+    if (prev) {
+      const samePitch = prev.midi === note.midi;
+      const nearPitch = Math.abs(prev.midi - note.midi) <= 1;
+      const closeStart = note.start - prev.start < 0.42;
+      if (
+        (samePitch && closeStart) ||
+        (nearPitch && (prev.dur < 0.1 || note.dur < 0.1) && closeStart)
+      ) {
+        if (note.dur > prev.dur) prev.midi = note.midi;
+        prev.dur = note.start + note.dur - prev.start;
+        continue;
+      }
+    }
+    merged.push({ ...note });
+  }
+  return merged;
+}
+
+// Chord-aware contour: when notes overlap (both hands, chords), the
+// sequential cleaning and "one note after another" wording would
+// flatten a ド3＋ミ4 opening into a fake melody ド3→ミ4 and could
+// fold a bass note up to meet the melody. Polyphonic notes arrive
+// already cleaned by their construction, so they are described as
+// they are: each hand's line separately (middle C and above is the
+// right-hand side, below it the left — the same split the score
+// uses), simultaneous notes joined with ＋.
+function groupSimultaneous(notes: NoteEvent[]): NoteEvent[][] {
+  const groups: NoteEvent[][] = [];
+  for (const note of [...notes].sort((a, b) => a.start - b.start || a.midi - b.midi)) {
+    const last = groups[groups.length - 1];
+    const first = last?.[0];
+    if (last && first && note.start - first.start <= 0.12) last.push(note);
+    else groups.push([note]);
+  }
+  return groups;
+}
+
+function sequenceWords(notes: NoteEvent[], maxGroups: number): string {
+  const groups = groupSimultaneous(notes);
+  const label = (group: NoteEvent[]) =>
+    [...group]
+      .sort((a, b) => a.midi - b.midi)
+      .map((note) => noteName(note.midi))
+      .join("＋");
+  const shown =
+    groups.length > maxGroups
+      ? [
+          ...groups.slice(0, Math.ceil(maxGroups / 3)).map(label),
+          "…",
+          ...groups.slice(-Math.floor((maxGroups * 2) / 3)).map(label),
+        ]
+      : groups.map(label);
+  return shown.join("→");
+}
+
+// Shape of one line (the top note of each group), in the same plain
+// terms as the sequential contour: repeated, stepping up or down,
+// or moving both ways.
+function lineShape(notes: NoteEvent[]): string | null {
+  const groups = groupSimultaneous(notes);
+  const tops = groups.map((group) => Math.max(...group.map((note) => note.midi)));
+  if (tops.length < 2) return null;
+  let same = 0;
+  let up = 0;
+  let down = 0;
+  let totalUp = 0;
+  let totalDown = 0;
+  const steps: number[] = [];
+  for (let i = 1; i < tops.length; i++) {
+    const diff = (tops[i] ?? 0) - (tops[i - 1] ?? 0);
+    if (diff === 0) same += 1;
+    else if (diff > 0) {
+      up += 1;
+      totalUp += diff;
+      steps.push(diff);
+    } else {
+      down += 1;
+      totalDown += -diff;
+      steps.push(-diff);
+    }
+  }
+  const net = (tops[tops.length - 1] ?? 0) - (tops[0] ?? 0);
+  const moves = tops.length - 1;
+  const typical = median(steps) ?? 0;
+  if (same === moves) return `同じ高さ（${noteName(tops[0] ?? 0)}あたり）の繰り返し`;
+  if (down >= 2 && net <= -3 && totalDown >= totalUp * 2 + 2) {
+    return typical <= 3
+      ? `一段ずつ下がっていく流れ（全体で${relationWord(net)}）`
+      : `下がっていく流れ（全体で${relationWord(net)}）`;
+  }
+  if (up >= 2 && net >= 3 && totalUp >= totalDown * 2 + 2) {
+    return typical <= 3
+      ? `一段ずつ上がっていく流れ（全体で${relationWord(net)}）`
+      : `上がっていく流れ（全体で${relationWord(net)}）`;
+  }
+  if (same >= Math.ceil(moves / 2)) return "同じ高さの繰り返しが中心で、ときどき動く流れ";
+  return "上がったり下がったりする流れ";
+}
+
+function describePolyphonicContour(notes: NoteEvent[]): string {
+  const right = notes.filter((note) => note.midi >= 60);
+  const left = notes.filter((note) => note.midi < 60);
+  const hasChord = groupSimultaneous(notes).some((group) => group.length > 1);
+  // Keep the whole contour inside the server's length limit even
+  // for a long session: shrink each hand's shown sequence until it
+  // fits, rather than letting the save fail on length.
+  for (const maxGroups of [26, 18, 12, 8, 5]) {
+    const parts: string[] = [];
+    if (right.length > 0 && left.length > 0) {
+      parts.push(
+        hasChord
+          ? "右手と左手が一緒に鳴る和音も含めて、両手の音が重なっていた"
+          : "右手と左手の音が重なって鳴っていた",
+      );
+      const rightShape = lineShape(right);
+      if (rightShape) parts.push(`右手は${rightShape}`);
+      const leftShape = lineShape(left);
+      if (leftShape) parts.push(`左手は${leftShape}`);
+      parts.push(`右手の音の並び（近似）: ${sequenceWords(right, maxGroups)}`);
+      parts.push(`左手の音の並び（近似）: ${sequenceWords(left, maxGroups)}`);
+    } else {
+      const hand = right.length > 0 ? right : left;
+      const shape = lineShape(hand);
+      parts.push(
+        hasChord
+          ? `和音が中心で、上の音は${shape ?? "重なって鳴っていた"}`
+          : (shape ?? "音が重なって鳴っていた"),
+      );
+      parts.push(`音の並び（近似）: ${sequenceWords(hand, maxGroups)}`);
+    }
+    const text = `${parts.join("。")}。`;
+    if (text.length <= 560 || maxGroups === 5) return text.slice(0, 580);
+  }
+  return "両手の音が重なって鳴っていた。";
+}
+
+export function describeContour(rawNotes: NoteEvent[]): string | null {
+  // Overlapping notes of different pitches are polyphony (both
+  // hands / chords): describe them per hand, uncleaned by the
+  // sequential rules that would fold or merge chord tones away.
+  const sortedRaw = [...rawNotes].sort((a, b) => a.start - b.start || a.midi - b.midi);
+  const polyphonic = sortedRaw.some((note, i) => {
+    const prev = sortedRaw[i - 1];
+    return prev != null && prev.midi !== note.midi && note.start < prev.start + prev.dur - 0.05;
+  });
+  if (polyphonic && sortedRaw.length >= 2) return describePolyphonicContour(sortedRaw);
+  const notes = cleanNoteEvents(rawNotes);
+  if (notes.length === 0) return null;
+  const label = (note: NoteEvent) =>
+    Math.abs(note.drift) >= 2
+      ? `${noteName(note.midi - note.drift / 2)}${note.drift > 0 ? "↗" : "↘"}${noteName(note.midi + note.drift / 2)}`
+      : noteName(note.midi);
+  // Show the whole sequence unless it is long: the words are read
+  // against the written score, and a truncated middle makes the
+  // two look like they disagree.
+  const shown =
+    notes.length > 24
+      ? [...notes.slice(0, 8).map(label), "…", ...notes.slice(-14).map(label)]
+      : notes.map(label);
+  const sequence = shown.join("→");
+  if (notes.length === 1) {
+    const only = notes[0];
+    if (!only) return null;
+    return Math.abs(only.drift) >= 2
+      ? `${sequence}と、伸ばしながら${only.drift > 0 ? "上がって" : "下がって"}いく音`
+      : `${sequence}あたりの音を伸ばしていた`;
+  }
+  let same = 0;
+  let up = 0;
+  let down = 0;
+  let totalUp = 0;
+  let totalDown = 0;
+  const stepSizes: number[] = [];
+  for (let i = 1; i < notes.length; i++) {
+    const diff = (notes[i]?.midi ?? 0) - (notes[i - 1]?.midi ?? 0);
+    if (diff === 0) same += 1;
+    else if (diff > 0) {
+      up += 1;
+      totalUp += diff;
+      stepSizes.push(diff);
+    } else {
+      down += 1;
+      totalDown += -diff;
+      stepSizes.push(-diff);
+    }
+  }
+  const first = notes[0]?.midi ?? 0;
+  const last = notes[notes.length - 1]?.midi ?? 0;
+  const net = last - first;
+  const moves = notes.length - 1;
+  const typicalStep = median(stepSizes) ?? 0;
+  // The shape verdict is weighted, not all-or-nothing: one surviving
+  // misread must not turn a descending scale into "up and down".
+  // Direction wins when its total travel dominates the other way and
+  // the phrase ends clearly on that side of where it started.
+  // A long directed run inside the phrase counts even when the
+  // opening notes went the other way (attack settling, a warm-up
+  // climb into the scale): ドシラソ… after a rising approach is
+  // still a descending scale, and the words should say so.
+  const bestRun = (direction: 1 | -1) => {
+    let best: { start: number; count: number; net: number } | null = null;
+    for (let i = 0; i < notes.length; i++) {
+      let runUp = 0;
+      let runDown = 0;
+      for (let j = i + 1; j < notes.length; j++) {
+        const diff = (notes[j]?.midi ?? 0) - (notes[j - 1]?.midi ?? 0);
+        if (diff > 0) runUp += diff;
+        else runDown += -diff;
+        const netRun = (notes[j]?.midi ?? 0) - (notes[i]?.midi ?? 0);
+        const count = j - i + 1;
+        const directed =
+          direction === -1
+            ? netRun <= -6 && runDown >= runUp * 3 + 3
+            : netRun >= 6 && runUp >= runDown * 3 + 3;
+        if (count >= 5 && directed) {
+          if (
+            !best ||
+            count > best.count ||
+            (count === best.count && Math.abs(netRun) > Math.abs(best.net))
+          ) {
+            best = { start: i, count, net: netRun };
+          }
+        }
+      }
+    }
+    return best;
+  };
+  const downRun = bestRun(-1);
+  const upRun = bestRun(1);
+  const runShape = (
+    run: { start: number; count: number; net: number },
+    word: string,
+  ) =>
+    `${run.start > 1 ? "途中から" : ""}一段ずつ${word}流れ（全体で${relationWord(run.net)}）`;
+
+  let shape: string;
+  if (same === moves) {
+    shape = `同じ高さ（${noteName(first)}あたり）を${notes.length}回繰り返していた`;
+  } else if (
+    downRun &&
+    downRun.count >= Math.ceil(notes.length / 2) &&
+    (!upRun || Math.abs(downRun.net) >= Math.abs(upRun.net))
+  ) {
+    shape = runShape(downRun, "下がっていく");
+  } else if (
+    upRun &&
+    upRun.count >= Math.ceil(notes.length / 2) &&
+    (!downRun || Math.abs(upRun.net) > Math.abs(downRun.net))
+  ) {
+    shape = runShape(upRun, "上がっていく");
+  } else if (down >= 2 && net <= -3 && totalDown >= totalUp * 2 + 2) {
+    shape =
+      typicalStep <= 3
+        ? `一段ずつ下がっていく流れ（全体で${relationWord(net)}）`
+        : `下がっていく流れ（全体で${relationWord(net)}）`;
+  } else if (up >= 2 && net >= 3 && totalUp >= totalDown * 2 + 2) {
+    shape =
+      typicalStep <= 3
+        ? `一段ずつ上がっていく流れ（全体で${relationWord(net)}）`
+        : `上がっていく流れ（全体で${relationWord(net)}）`;
+  } else if (down > up && net <= -5 && totalDown > totalUp) {
+    shape = `全体としては下がっていく流れ（全体で${relationWord(net)}）`;
+  } else if (up > down && net >= 5 && totalUp > totalDown) {
+    shape = `全体としては上がっていく流れ（全体で${relationWord(net)}）`;
+  } else if (same >= Math.ceil(moves / 2)) {
+    shape = `同じ高さの繰り返しが中心で、ときどき動いていた`;
+  } else {
+    shape = `上がったり下がったりする流れ`;
+  }
+  return `${shape}。音の並び（近似）: ${sequence}`;
+}
+
+function median(values: number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const hi = sorted[mid] ?? 0;
+  if (sorted.length % 2 === 1) return hi;
+  return ((sorted[mid - 1] ?? hi) + hi) / 2;
+}
+
+// Tempo from onsets: assign each onset a beat index from the
+// median interval, then fit the beat length by least squares over
+// the whole span. The median interval alone rounds to a whole
+// frame count and drifts against the grid over a long phrase (a
+// 0.53s beat read as 0.5333s puts the thirtieth beat a sixteenth
+// early), while a plain mean of intervals is biased by which
+// onsets the detector happened to catch. The regression uses
+// every onset's position, so neither rounding nor a missing
+// weak-beat onset moves it much.
+function tempoFromOnsets(onsetTimes: number[]): number | null {
+  if (onsetTimes.length < 6) return null;
+  const intervals: number[] = [];
+  for (let i = 1; i < onsetTimes.length; i++) {
+    const gap = (onsetTimes[i] ?? 0) - (onsetTimes[i - 1] ?? 0);
+    if (gap >= 0.22 && gap <= 1.6) intervals.push(gap);
+  }
+  const med = median(intervals);
+  if (med == null || med <= 0) return null;
+  const origin = onsetTimes[0] ?? 0;
+  const points: { index: number; t: number }[] = [];
+  for (const t of onsetTimes) {
+    const index = Math.round((t - origin) / med);
+    if (Math.abs(t - origin - index * med) > med * 0.35) continue;
+    if (points.some((point) => point.index === index)) continue;
+    points.push({ index, t });
+  }
+  if (points.length < 6) return 60 / med;
+  const meanIndex = points.reduce((sum, point) => sum + point.index, 0) / points.length;
+  const meanT = points.reduce((sum, point) => sum + point.t, 0) / points.length;
+  let numerator = 0;
+  let denominator = 0;
+  for (const point of points) {
+    numerator += (point.index - meanIndex) * (point.t - meanT);
+    denominator += (point.index - meanIndex) ** 2;
+  }
+  if (denominator <= 0) return 60 / med;
+  const beatSec = numerator / denominator;
+  if (beatSec < med * 0.8 || beatSec > med * 1.25) return 60 / med;
+  return 60 / beatSec;
+}
+
+function coefficientOfVariation(values: number[]): number | null {
+  if (values.length < 4) return null;
+  const mean = values.reduce((s, v) => s + v, 0) / values.length;
+  if (mean <= 0) return null;
+  const variance = values.reduce((s, v) => s + (v - mean) ** 2, 0) / values.length;
+  return Math.sqrt(variance) / mean;
+}
+
+
+/**
+ * YIN pitch estimate. The previous normalized-autocorrelation peak
+ * picker had to choose between the true period and its multiples /
+ * fractions with a single relative threshold, which is exactly how a
+ * sung note landed an octave low (シ2) or on a harmonic (ド♯5). YIN's
+ * cumulative-mean-normalized difference function instead takes the
+ * first deep dip as the period, which resists both directions of
+ * octave error for voice-like periodic sounds.
+ */
+export function yinPitch(buf: Float32Array, sampleRate: number): number | null {
+  const size = buf.length;
+  let rms = 0;
+  for (let i = 0; i < size; i++) rms += (buf[i] ?? 0) ** 2;
+  rms = Math.sqrt(rms / size);
+  if (rms < 0.008) return null;
+
+  // Detection range matches the display: a full octave beyond the
+  // grand staff on each side (G1 ≈ 49Hz to F6 ≈ 1397Hz), with margin.
+  const minLag = Math.max(2, Math.floor(sampleRate / 1500));
+  const maxLag = Math.min(Math.floor(sampleRate / 45), Math.floor(size / 2));
+  if (maxLag <= minLag) return null;
+  const window = size - maxLag;
+
+  const diff = new Float32Array(maxLag + 1);
+  for (let lag = 1; lag <= maxLag; lag++) {
+    let sum = 0;
+    for (let i = 0; i < window; i++) {
+      const delta = (buf[i] ?? 0) - (buf[i + lag] ?? 0);
+      sum += delta * delta;
+    }
+    diff[lag] = sum;
+  }
+  // Cumulative mean normalization.
+  const cmnd = new Float32Array(maxLag + 1);
+  cmnd[0] = 1;
+  let running = 0;
+  for (let lag = 1; lag <= maxLag; lag++) {
+    running += diff[lag] ?? 0;
+    cmnd[lag] = running > 0 ? ((diff[lag] ?? 0) * lag) / running : 1;
+  }
+
+  const threshold = 0.14;
+  let lag = -1;
+  for (let candidate = minLag; candidate <= maxLag; candidate++) {
+    if ((cmnd[candidate] ?? 1) < threshold) {
+      // Walk to the bottom of this dip.
+      let bottom = candidate;
+      while (
+        bottom + 1 <= maxLag &&
+        (cmnd[bottom + 1] ?? 1) < (cmnd[bottom] ?? 1)
+      ) {
+        bottom += 1;
+      }
+      lag = bottom;
+      break;
+    }
+  }
+  if (lag < 0) {
+    // No dip under threshold: accept the global minimum only when it
+    // is still clearly periodic (breathy voice, piano decay).
+    let best = 1;
+    for (let candidate = minLag; candidate <= maxLag; candidate++) {
+      if ((cmnd[candidate] ?? 1) < best) {
+        best = cmnd[candidate] ?? 1;
+        lag = candidate;
+      }
+    }
+    if (lag < 0 || best > 0.3) return null;
+  }
+
+  // Parabolic interpolation for a fractional lag.
+  let refined = lag;
+  if (lag > minLag && lag < maxLag) {
+    const a = cmnd[lag - 1] ?? 1;
+    const b = cmnd[lag] ?? 1;
+    const c = cmnd[lag + 1] ?? 1;
+    const denom = a - 2 * b + c;
+    if (denom > 0) refined = lag + (0.5 * (a - c)) / denom;
+  }
+  return sampleRate / refined;
+}
+
+/**
+ * Polyphonic (multi-pitch) detection: every note sounding at once,
+ * so both hands and chords are heard as what they are instead of
+ * collapsing into one dominant pitch — the opening ド3＋ミ4 of the
+ * demo used to come out as a single ソ♯4, a harmonic of the pair.
+ *
+ * Method, in-house and deliberately simple enough to reason about:
+ * a Hann-windowed FFT magnitude spectrum at two resolutions (4096
+ * samples for the treble, 8192 for the bass, where a semitone is
+ * only a few Hz), then greedy harmonic-template matching. Each
+ * candidate pitch is scored by the weighted magnitude at its
+ * harmonic series; the best candidate is accepted and its expected
+ * harmonic series is subtracted from the spectrum before the next
+ * round. That subtraction is the harmonic suppression: a partial
+ * that is only the 3rd harmonic of a bass note is explained away
+ * by the bass note and never becomes a note of its own, while a
+ * real note sitting on a harmonic position (ソ4 over ド3, ラ4 over
+ * ラ2) keeps the part of its fundamental the template cannot
+ * explain and is still found. A candidate next to an accepted
+ * note must have a comparable fundamental, so spectral leakage
+ * beside a strong note does not become a neighbour note, while a
+ * real semitone cluster (two comparable fundamentals) survives.
+ */
+export interface PolyphonicNote {
+  midi: number;
+  amp: number; // fundamental amplitude estimate, 0..~1
+}
+
+const POLY_TEMPLATE = [1, 0.5, 0.32, 0.24, 0.18, 0.14, 0.11, 0.09];
+const POLY_WEIGHTS = [1, 0.55, 0.4, 0.3, 0.24, 0.19, 0.16, 0.13];
+const POLY_MIN_MIDI = 36; // C2
+const POLY_MAX_MIDI = 89; // F6, the top of the displayed staff range
+
+function freqOfMidi(midi: number): number {
+  return 440 * Math.pow(2, (midi - 69) / 12);
+}
+
+/**
+ * Amplitude-normalized Hann FFT magnitude spectrum: a sinusoid of
+ * amplitude A peaks at about A. `samples.length` must be a power
+ * of two. Exported so the detector can be exercised offline
+ * against synthesized performances.
+ */
+export function magnitudeSpectrum(samples: Float32Array): Float32Array {
+  const n = samples.length;
+  const re = new Float64Array(n);
+  const im = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const w = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (n - 1));
+    re[i] = (samples[i] ?? 0) * w;
+  }
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) {
+      const tr = re[i] ?? 0;
+      re[i] = re[j] ?? 0;
+      re[j] = tr;
+      const ti = im[i] ?? 0;
+      im[i] = im[j] ?? 0;
+      im[j] = ti;
+    }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = (-2 * Math.PI) / len;
+    const wr = Math.cos(ang);
+    const wi = Math.sin(ang);
+    for (let i = 0; i < n; i += len) {
+      let cwr = 1;
+      let cwi = 0;
+      for (let k = 0; k < len / 2; k++) {
+        const ur = re[i + k] ?? 0;
+        const ui = im[i + k] ?? 0;
+        const xr = re[i + k + len / 2] ?? 0;
+        const xi = im[i + k + len / 2] ?? 0;
+        const vr = xr * cwr - xi * cwi;
+        const vi = xr * cwi + xi * cwr;
+        re[i + k] = ur + vr;
+        im[i + k] = ui + vi;
+        re[i + k + len / 2] = ur - vr;
+        im[i + k + len / 2] = ui - vi;
+        const nwr = cwr * wr - cwi * wi;
+        cwi = cwr * wi + cwi * wr;
+        cwr = nwr;
+      }
+    }
+  }
+  const mag = new Float32Array(n / 2);
+  for (let i = 0; i < n / 2; i++) {
+    mag[i] = (4 / n) * Math.hypot(re[i] ?? 0, im[i] ?? 0);
+  }
+  return mag;
+}
+
+// Hann main-lobe profile: magnitude at a bin offset from a
+// sinusoid's peak, relative to the peak. Subtracting an accepted
+// note's harmonics with this shape removes its leakage skirt as
+// well as the peak bin, so neighbours are not re-detected from
+// the skirt.
+function hannProfile(x: number): number {
+  const ax = Math.abs(x);
+  if (ax < 1e-6) return 1;
+  if (ax >= 2) return 0.02 / ax;
+  return Math.abs(Math.sin(Math.PI * x) / (Math.PI * x * (1 - x * x)));
+}
+
+export function detectPolyphonicNotes(
+  shortMag: Float32Array,
+  longMag: Float32Array | null,
+  sampleRate: number,
+): PolyphonicNote[] {
+  interface Residual {
+    data: Float32Array;
+    binHz: number;
+  }
+  const residuals: Residual[] = [
+    { data: Float32Array.from(shortMag), binHz: sampleRate / (shortMag.length * 2) },
+  ];
+  if (longMag) {
+    residuals.push({
+      data: Float32Array.from(longMag),
+      binHz: sampleRate / (longMag.length * 2),
+    });
+  }
+  // Below ~220Hz the long window's finer bins are what separate
+  // bass semitones; above it the short window keeps note changes
+  // from smearing into false simultaneities.
+  const residualFor = (freq: number): Residual =>
+    freq < 220 && residuals[1] ? residuals[1] : (residuals[0] as Residual);
+
+  const magAt = (freq: number): number => {
+    const { data, binHz } = residualFor(freq);
+    const center = freq / binHz;
+    // Search only within about half a semitone of the candidate:
+    // a wider window lets a neighbouring note's peak pose as this
+    // candidate's harmonic (レ4's fundamental once posed as the
+    // 2nd harmonic of ド♯3 and invented that note beside ド3).
+    const radius = Math.max(0.55, Math.min(1, (0.45 * freq * 0.05946) / binHz));
+    const lo = Math.max(1, Math.ceil(center - radius));
+    const hi = Math.min(data.length - 2, Math.floor(center + radius));
+    let peakBin = Math.min(data.length - 2, Math.max(1, Math.round(center)));
+    let peak = 0;
+    for (let b = lo; b <= hi; b++) {
+      const value = data[b] ?? 0;
+      if (value > peak) {
+        peak = value;
+        peakBin = b;
+      }
+    }
+    if (peak <= 0) return 0;
+    const a = data[peakBin - 1] ?? 0;
+    const c = data[peakBin + 1] ?? 0;
+    const denom = a - 2 * peak + c;
+    if (denom >= 0 || a <= 0 || c <= 0) return peak;
+    const delta = (0.5 * (a - c)) / denom;
+    if (Math.abs(delta) > 1) return peak;
+    return Math.min(peak * 1.3, Math.max(peak, peak - 0.25 * (a - c) * delta));
+  };
+
+  const subtract = (freq: number, amp: number) => {
+    for (const { data, binHz } of residuals) {
+      const center = freq / binHz;
+      const lo = Math.max(1, Math.floor(center) - 3);
+      const hi = Math.min(data.length - 1, Math.ceil(center) + 3);
+      for (let b = lo; b <= hi; b++) {
+        data[b] = Math.max(0, (data[b] ?? 0) - amp * hannProfile(b - center));
+      }
+    }
+  };
+
+  const notes: PolyphonicNote[] = [];
+  let firstScore = 0;
+  for (let iter = 0; iter < 8; iter++) {
+    let best: (PolyphonicNote & { score: number }) | null = null;
+    for (let midi = POLY_MIN_MIDI; midi <= POLY_MAX_MIDI; midi++) {
+      if (notes.some((note) => note.midi === midi)) continue;
+      const freq = freqOfMidi(midi);
+      const fund = magAt(freq);
+      if (fund < 0.008) continue;
+      // Leakage beside an accepted note is not a neighbour note
+      // unless its fundamental is comparable to that note's.
+      if (notes.some((note) => Math.abs(note.midi - midi) === 1 && fund < note.amp * 0.4)) {
+        continue;
+      }
+      let score = 0;
+      for (let h = 1; h <= 8; h++) {
+        if (freq * h > 6500) break;
+        score += (POLY_WEIGHTS[h - 1] ?? 0) * magAt(freq * h);
+      }
+      // The fundamental must carry a real share of the score: a
+      // candidate whose own fundamental is only leakage scores
+      // mostly through harmonics it does not own.
+      if (fund < score * 0.22) continue;
+      if (!best || score > best.score) best = { midi, amp: fund, score };
+    }
+    if (!best) break;
+    if (iter === 0) firstScore = best.score;
+    const ampFloor = Math.max(0.012, (notes[0]?.amp ?? best.amp) * 0.07);
+    if (best.amp < ampFloor || best.score < firstScore * 0.09) break;
+    notes.push({ midi: best.midi, amp: best.amp });
+    const freq = freqOfMidi(best.midi);
+    for (let h = 1; h <= 8; h++) {
+      if (freq * h > 6500) break;
+      subtract(freq * h, best.amp * (POLY_TEMPLATE[h - 1] ?? 0));
+    }
+  }
+  return notes.sort((a, b) => a.midi - b.midi);
+}
+
+/**
+ * Meter from accent periodicity: onsets are placed on the estimated
+ * beat grid and each candidate meter (2, 3, 4 beats per bar) is
+ * scored by how much stronger the downbeat accents are than the
+ * others. Equal accents (a sung scale, steady exercises) support no
+ * meter, and this returns null rather than guessing one.
+ */
+export function estimateMeter(
+  onsetTimes: number[],
+  onsetPeaks: number[],
+  tempoBpm: number | null,
+): { beatsPerBar: number; confidence: number; phase: number } | null {
+  if (tempoBpm == null || onsetTimes.length < 9) return null;
+  const beatSec = 60 / tempoBpm;
+  const origin = onsetTimes[0];
+  if (origin == null) return null;
+  const placed: { beat: number; strength: number }[] = [];
+  for (let i = 0; i < onsetTimes.length; i++) {
+    const t = onsetTimes[i];
+    if (t == null) continue;
+    const beatFloat = (t - origin) / beatSec;
+    const beat = Math.round(beatFloat);
+    if (Math.abs(beatFloat - beat) > 0.2) continue;
+    placed.push({ beat, strength: onsetPeaks[i] ?? 0.05 });
+  }
+  if (placed.length < 9) return null;
+  const scores: { beatsPerBar: number; score: number; phase: number }[] = [];
+  for (const beatsPerBar of [2, 3, 4]) {
+    // Try every phase: the first onset need not be a downbeat.
+    let bestForMeter = -1;
+    let bestPhase = 0;
+    for (let phase = 0; phase < beatsPerBar; phase++) {
+      const down = placed.filter((p) => ((p.beat + phase) % beatsPerBar) === 0);
+      const other = placed.filter((p) => ((p.beat + phase) % beatsPerBar) !== 0);
+      if (down.length < 3 || other.length < 5) continue;
+      const mean = (xs: { strength: number }[]) =>
+        xs.reduce((sum, x) => sum + x.strength, 0) / xs.length;
+      const downMean = mean(down);
+      const otherMean = mean(other);
+      if (downMean + otherMean <= 0) continue;
+      const score = (downMean - otherMean) / (downMean + otherMean);
+      if (score > bestForMeter) {
+        bestForMeter = score;
+        bestPhase = phase;
+      }
+    }
+    if (bestForMeter >= 0) scores.push({ beatsPerBar, score: bestForMeter, phase: bestPhase });
+  }
+  scores.sort((a, b) => b.score - a.score);
+  const best = scores[0];
+  const second = scores[1];
+  if (!best || best.score < 0.16) return null;
+  // A 4/4 accent pattern (strong–weak–medium–weak) also fits 2/4
+  // with the medium beat as a downbeat, and the score formula
+  // nearly ties the two, so a margin rule rejects clear 4/4.
+  // What actually separates them is the hierarchy inside the bar:
+  // if the 4-beat downbeats stand well above the beat-3 accents
+  // at the aligned phase, it is four, not two.
+  const four = scores.find((entry) => entry.beatsPerBar === 4);
+  const two = scores.find((entry) => entry.beatsPerBar === 2);
+  if (
+    four &&
+    two &&
+    four.score >= 0.16 &&
+    two.score >= 0.16 &&
+    four.phase % 2 === two.phase &&
+    (best === four || best === two)
+  ) {
+    const mean = (xs: { strength: number }[]) =>
+      xs.reduce((sum, x) => sum + x.strength, 0) / Math.max(1, xs.length);
+    const downbeats = placed.filter((p) => ((p.beat + four.phase) % 4) === 0);
+    const beatThrees = placed.filter((p) => ((p.beat + four.phase) % 4) === 2);
+    if (
+      downbeats.length >= 3 &&
+      beatThrees.length >= 3 &&
+      mean(downbeats) > mean(beatThrees) * 1.25
+    ) {
+      return {
+        beatsPerBar: 4,
+        confidence: Math.min(0.92, 0.55 + four.score),
+        phase: four.phase,
+      };
+    }
+  }
+  if (second && best.score - second.score < 0.05) return null;
+  return {
+    beatsPerBar: best.beatsPerBar,
+    confidence: Math.min(0.92, 0.55 + best.score),
+    phase: best.phase,
+  };
+}
+
+export class ListeningEngine {
+  private analyser: AnalyserNode;
+  private sampleRate: number;
+  private clock: () => number;
+  private onEvent: (event: ListenEvent) => void;
+  private onUpdate: (state: LiveState) => void;
+
+  private raf = 0;
+  private startedAt = 0;
+  private lastUpdateAt = 0;
+  private eventSeq = 0;
+
+  private timeData: Float32Array;
+  private freqData: Float32Array;
+
+  private noiseFloor = 0.004;
+  private rmsAvg = 0;
+  private levelPeak = 0;
+  private sounding = false;
+  private silenceSince: number | null = null;
+
+  private firstSoundAt: number | null = null;
+  private lastSoundAt: number | null = null;
+  private stretchStart: number | null = null;
+  private longestStretch = 0;
+  private pauseCount = 0;
+  private longestPause = 0;
+  private pendingPauseStart: number | null = null;
+
+  private onsetTimes: number[] = [];
+  private onsetPeaks: number[] = [];
+  private pendingPeakUntil = 0;
+  private pendingPeak = 0;
+
+  private bandLow = 0;
+  private bandMid = 0;
+  private bandHigh = 0;
+
+  // Segment bookkeeping for mid-practice verbalization: everything since
+  // the last takeSegment() call, while the whole-session totals above keep
+  // accumulating for the final summary.
+  private pauses: { at: number; len: number }[] = [];
+  private stretches: { start: number; end: number }[] = [];
+  private segmentStartAt = 0;
+  private segmentOnsetStartIdx = 0;
+  private segmentBandLow = 0;
+  private segmentBandMid = 0;
+  private segmentBandHigh = 0;
+
+  private lastLowEventAt = -100;
+  private lastHighEventAt = -100;
+  private flowMilestonesHit = new Set<number>();
+  private lastPitchAt = 0;
+  private currentNote: string | null = null;
+  private currentMidi: number | null = null;
+  private midiAt = -10;
+  // A far jump candidate awaiting confirmation (see frame()).
+  private pendingJumpMidi: number | null = null;
+  private pendingJumpCount = 0;
+  private noteClearAt = 0;
+
+  private history: LiveState["history"] = [];
+  // Every pitch estimate, kept for the contour summary. ~11 samples a
+  // second, so even a long session stays small.
+  private pitchSamples: { t: number; midi: number }[] = [];
+  // Polyphonic detection (both hands / chords). Disabled for voice
+  // practice, where a single sung line's formant-boosted harmonics
+  // are exactly what a multi-pitch detector would mistake for
+  // extra notes; the YIN line above already hears that well.
+  private polyphonic: boolean;
+  private polySamples: { t: number; notes: PolyphonicNote[] }[] = [];
+  private lastPolyAt = -10;
+  private currentPoly: PolyphonicNote[] = [];
+  private polyAt = -10;
+
+  constructor(
+    analyser: AnalyserNode,
+    sampleRate: number,
+    clock: () => number,
+    onEvent: (event: ListenEvent) => void,
+    onUpdate: (state: LiveState) => void,
+    options: { polyphonic?: boolean } = {},
+  ) {
+    this.polyphonic = options.polyphonic ?? true;
+    this.analyser = analyser;
+    this.sampleRate = sampleRate;
+    // The audio clock, not the wall clock: it tracks the sound itself.
+    this.clock = clock;
+    this.onEvent = onEvent;
+    this.onUpdate = onUpdate;
+    this.timeData = new Float32Array(analyser.fftSize);
+    this.freqData = new Float32Array(analyser.frequencyBinCount);
+  }
+
+  start() {
+    this.startedAt = this.clock();
+    const loop = () => {
+      this.raf = requestAnimationFrame(loop);
+      this.frame();
+    };
+    loop();
+  }
+
+  stop(): FeatureSummary {
+    cancelAnimationFrame(this.raf);
+    const now = this.now();
+    const first = this.firstSoundAt;
+    const last = this.lastSoundAt;
+    if (this.stretchStart != null && last != null) {
+      this.longestStretch = Math.max(this.longestStretch, last - this.stretchStart);
+    }
+    const durationSec =
+      first != null && last != null ? Math.max(0, Math.min(now, last + 3) - first) : 0;
+
+    const intervals: number[] = [];
+    for (let i = 1; i < this.onsetTimes.length; i++) {
+      const a = this.onsetTimes[i - 1];
+      const b = this.onsetTimes[i];
+      if (a != null && b != null) {
+        const gap = b - a;
+        if (gap >= 0.22 && gap <= 1.6) intervals.push(gap);
+      }
+    }
+    const med = median(intervals);
+    const trimmed = med != null ? intervals.filter((g) => g <= med * 2) : intervals;
+    const bandTotal = this.bandLow + this.bandMid + this.bandHigh;
+    const tempoBpm = tempoFromOnsets(this.onsetTimes);
+    const noteEvents = this.noteEventsBetween(first ?? 0, now);
+
+    return {
+      durationSec: Math.min(durationSec, 60 * 60 * 3),
+      onsetCount: Math.min(this.onsetTimes.length, 100000),
+      pauseCount: Math.min(this.pauseCount, 10000),
+      longestPauseSec: Math.min(this.longestPause, 60 * 60),
+      longestStretchSec: Math.min(this.longestStretch, 60 * 60 * 3),
+      lowRatio: bandTotal > 0 ? this.bandLow / bandTotal : 0,
+      highRatio: bandTotal > 0 ? this.bandHigh / bandTotal : 0,
+      tempoBpm,
+      intervalCv: coefficientOfVariation(trimmed),
+      dynamicsCv: coefficientOfVariation(this.onsetPeaks),
+      firstSoundDelaySec: Math.min(first ?? 0, 60 * 60),
+      pitchContour: describeContour(noteEvents),
+      notes: noteEvents.slice(-160).map((n) => ({ midi: n.midi, start: n.start, dur: n.dur })),
+      meter: estimateMeter(this.onsetTimes, this.onsetPeaks, tempoBpm),
+    };
+  }
+
+  /**
+   * Summarize everything heard since the last segment and start a fresh
+   * segment, without stopping the microphone or the whole-session totals.
+   * Returns null when there is not enough sound yet to say anything honest.
+   */
+  takeSegment(): FeatureSummary | null {
+    const segOnsets = this.onsetTimes.slice(this.segmentOnsetStartIdx);
+    const first = segOnsets[0];
+    if (first == null || segOnsets.length < 4) return null;
+    const last = this.lastSoundAt ?? segOnsets[segOnsets.length - 1] ?? first;
+    const durationSec = last - first;
+    if (durationSec < 4) return null;
+
+    const intervals: number[] = [];
+    for (let i = 1; i < segOnsets.length; i++) {
+      const a = segOnsets[i - 1];
+      const b = segOnsets[i];
+      if (a != null && b != null) {
+        const gap = b - a;
+        if (gap >= 0.22 && gap <= 1.6) intervals.push(gap);
+      }
+    }
+    const med = median(intervals);
+    const trimmed = med != null ? intervals.filter((g) => g <= med * 2) : intervals;
+
+    const segPauses = this.pauses.filter((p) => p.at >= this.segmentStartAt);
+    let longestStretch = 0;
+    for (const stretch of this.stretches) {
+      if (stretch.end < this.segmentStartAt) continue;
+      longestStretch = Math.max(
+        longestStretch,
+        stretch.end - Math.max(stretch.start, this.segmentStartAt),
+      );
+    }
+    if (this.stretchStart != null && this.lastSoundAt != null) {
+      longestStretch = Math.max(
+        longestStretch,
+        this.lastSoundAt - Math.max(this.stretchStart, this.segmentStartAt),
+      );
+    }
+
+    const low = this.bandLow - this.segmentBandLow;
+    const mid = this.bandMid - this.segmentBandMid;
+    const high = this.bandHigh - this.segmentBandHigh;
+    const bandTotal = low + mid + high;
+    const peaks = this.onsetPeaks.slice(
+      this.segmentOnsetStartIdx,
+      this.segmentOnsetStartIdx + segOnsets.length,
+    );
+    const firstSoundDelaySec = Math.max(0, first - this.segmentStartAt);
+    const noteEvents = this.noteEventsBetween(this.segmentStartAt, this.now());
+    const pitchContour = describeContour(noteEvents);
+    const tempoBpm = tempoFromOnsets(segOnsets);
+
+    // Advance the segment boundary; listening itself never pauses.
+    this.segmentStartAt = this.now();
+    this.segmentOnsetStartIdx = this.onsetTimes.length;
+    this.segmentBandLow = this.bandLow;
+    this.segmentBandMid = this.bandMid;
+    this.segmentBandHigh = this.bandHigh;
+
+    return {
+      durationSec: Math.min(durationSec, 60 * 60 * 3),
+      onsetCount: segOnsets.length,
+      pauseCount: segPauses.length,
+      longestPauseSec: segPauses.reduce((m, p) => Math.max(m, p.len), 0),
+      longestStretchSec: Math.min(longestStretch, 60 * 60 * 3),
+      lowRatio: bandTotal > 0 ? low / bandTotal : 0,
+      highRatio: bandTotal > 0 ? high / bandTotal : 0,
+      tempoBpm,
+      intervalCv: coefficientOfVariation(trimmed),
+      dynamicsCv: coefficientOfVariation(peaks),
+      firstSoundDelaySec: Math.min(firstSoundDelaySec, 60 * 60),
+      pitchContour,
+      notes: noteEvents.slice(-160).map((n) => ({ midi: n.midi, start: n.start, dur: n.dur })),
+      meter: estimateMeter(segOnsets, peaks, tempoBpm),
+    };
+  }
+
+  private now(): number {
+    return this.clock() - this.startedAt;
+  }
+
+  private emit(text: string, kind: ListenEvent["kind"]) {
+    this.eventSeq += 1;
+    this.onEvent({ id: this.eventSeq, atSec: this.now(), text, kind });
+  }
+
+  private frame() {
+    const t = this.now();
+    this.analyser.getFloatTimeDomainData(this.timeData);
+    const recentStart = Math.max(0, this.timeData.length - 2048);
+    let sumSq = 0;
+    for (let i = recentStart; i < this.timeData.length; i++) {
+      const v = this.timeData[i] ?? 0;
+      sumSq += v * v;
+    }
+    const rms = Math.sqrt(sumSq / (this.timeData.length - recentStart));
+
+    // Adaptive noise floor: drifts toward quiet moments only.
+    if (rms < this.noiseFloor * 1.5) {
+      this.noiseFloor = this.noiseFloor * 0.98 + rms * 0.02;
+    }
+    const threshold = Math.max(0.011, this.noiseFloor * 3.2);
+    const isSounding = rms > threshold;
+
+    // Band balance while sound is present.
+    let lowShare = 0;
+    let highShare = 0;
+    if (isSounding) {
+      this.analyser.getFloatFrequencyData(this.freqData);
+      const binHz = this.sampleRate / this.analyser.fftSize;
+      let low = 0;
+      let mid = 0;
+      let high = 0;
+      for (let i = 1; i < this.freqData.length; i++) {
+        const hz = i * binHz;
+        if (hz > 6500) break;
+        const db = this.freqData[i] ?? -100;
+        const power = Math.pow(10, db / 10);
+        if (hz < 250) low += power;
+        else if (hz < 1200) mid += power;
+        else high += power;
+      }
+      const total = low + mid + high;
+      if (total > 0) {
+        lowShare = low / total;
+        highShare = high / total;
+        const weight = Math.min(1, rms * 6);
+        this.bandLow += lowShare * weight;
+        this.bandMid += (mid / total) * weight;
+        this.bandHigh += highShare * weight;
+      }
+    }
+
+    // Onset: a clear energy rise above the recent average.
+    const lastOnset = this.onsetTimes[this.onsetTimes.length - 1] ?? -10;
+    let onsetNow = false;
+    if (
+      isSounding &&
+      rms > this.rmsAvg * 1.45 + 0.005 &&
+      rms > threshold * 1.25 &&
+      t - lastOnset > 0.095
+    ) {
+      onsetNow = true;
+      this.onsetTimes.push(t);
+      this.pendingPeak = rms;
+      this.pendingPeakUntil = t + 0.09;
+      if (lowShare > 0.45 && t - this.lastLowEventAt > 9 && this.onsetTimes.length > 2) {
+        this.lastLowEventAt = t;
+        this.emit("低い音が入った", "low");
+      } else if (highShare > 0.42 && t - this.lastHighEventAt > 9 && this.onsetTimes.length > 2) {
+        this.lastHighEventAt = t;
+        this.emit("高い音がきらっとした", "high");
+      }
+    }
+    if (t < this.pendingPeakUntil) {
+      this.pendingPeak = Math.max(this.pendingPeak, rms);
+    } else if (this.pendingPeak > 0) {
+      this.onsetPeaks.push(this.pendingPeak);
+      this.pendingPeak = 0;
+    }
+    this.rmsAvg = this.rmsAvg * 0.76 + rms * 0.24;
+
+    // Sound / silence transitions, pauses, stretches.
+    if (isSounding) {
+      if (this.firstSoundAt == null) {
+        this.firstSoundAt = t;
+        this.stretchStart = t;
+        this.emit("音が来た。聴いてるよ", "sound");
+      }
+      if (this.pendingPauseStart != null) {
+        const pauseLen = t - this.pendingPauseStart;
+        if (pauseLen >= 1.2) {
+          this.pauseCount += 1;
+          this.longestPause = Math.max(this.longestPause, pauseLen);
+          this.pauses.push({ at: this.pendingPauseStart, len: pauseLen });
+          if (this.stretchStart != null && this.lastSoundAt != null) {
+            this.longestStretch = Math.max(this.longestStretch, this.lastSoundAt - this.stretchStart);
+            this.stretches.push({ start: this.stretchStart, end: this.lastSoundAt });
+          }
+          this.stretchStart = t;
+          // Stopping to check or think is ordinary practice, not
+          // something to call out. Only acknowledge a return after a
+          // long break; short stops pass without comment.
+          if (pauseLen >= 6) this.emit("戻ってきたね", "resume");
+        }
+        this.pendingPauseStart = null;
+      }
+      this.lastSoundAt = t;
+      this.silenceSince = null;
+    } else if (this.firstSoundAt != null) {
+      if (this.silenceSince == null) {
+        this.silenceSince = t;
+        this.pendingPauseStart = this.lastSoundAt ?? t;
+      }
+    }
+    this.sounding = isSounding;
+
+    // Flow milestones inside one continuous stretch.
+    if (this.stretchStart != null && isSounding) {
+      const stretch = t - this.stretchStart;
+      for (const milestone of [20, 45, 90, 180, 300]) {
+        if (stretch >= milestone && !this.flowMilestonesHit.has(milestone)) {
+          this.flowMilestonesHit.add(milestone);
+          this.emit(
+            milestone >= 90 ? "ずっと流れが続いてる。いい集中だね" : "流れが続いてる。いい感じ",
+            "flow",
+          );
+        }
+      }
+    }
+
+    // Pitch estimate for the flowing bar: the dominant periodic component.
+    // Sampled often enough that the bar reads as a continuous line
+    // and a sixteenth note still gets several samples of its own —
+    // at the old interval and level gate, a decaying sixteenth
+    // sometimes got none, and the note vanished from the score.
+    if (isSounding && t - this.lastPitchAt > 0.024 && rms > threshold * 1.35) {
+      this.lastPitchAt = t;
+      const freq = this.estimatePitch();
+      if (freq != null) {
+        let midi = 69 + 12 * Math.log2(freq / 440);
+        // Far jumps from a stable recent pitch are harmonic or
+        // subharmonic misreads far more often than real leaps — and
+        // they often arrive with a spurious onset, so gating on
+        // "no fresh onset" (the old rule) let them through. A jump
+        // of more than 9 semitones must repeat on the next estimate
+        // (~0.1s later) before it is believed; until then a
+        // near-octave jump is folded back onto the sounding pitch
+        // and any other far jump is simply not sampled. A genuine
+        // leap sustains, so it is accepted one sample late.
+        const recent = this.pitchSamples
+          .filter((sample) => sample.t >= t - 0.7)
+          .map((sample) => sample.midi);
+        const ref = recent.length >= 3 ? median(recent) : null;
+        let accept = true;
+        if (ref != null && Math.abs(midi - ref) > 9) {
+          if (
+            this.pendingJumpMidi != null &&
+            Math.abs(midi - this.pendingJumpMidi) <= 1.5
+          ) {
+            this.pendingJumpCount += 1;
+          } else {
+            this.pendingJumpMidi = midi;
+            this.pendingJumpCount = 1;
+          }
+          if (this.pendingJumpCount < 2) {
+            const diff = midi - ref;
+            const octaves = Math.round(diff / 12);
+            if (octaves !== 0 && Math.abs(diff - octaves * 12) <= 1.5) {
+              midi -= octaves * 12;
+            } else {
+              accept = false;
+            }
+          } else {
+            this.pendingJumpMidi = null;
+            this.pendingJumpCount = 0;
+          }
+        } else {
+          this.pendingJumpMidi = null;
+          this.pendingJumpCount = 0;
+        }
+        if (!accept) {
+          // Keep showing the previous pitch; do not record the spike.
+          this.noteClearAt = t + 1.4;
+        } else {
+          this.currentNote = noteName(midi);
+          this.currentMidi = midi;
+          this.pitchSamples.push({ t, midi: this.currentMidi });
+          this.midiAt = t;
+          this.noteClearAt = t + 1.4;
+        }
+      }
+    }
+    if (t > this.noteClearAt) this.currentNote = null;
+    if (t - this.midiAt > 0.5) this.currentMidi = null;
+
+    // Polyphonic sample: every note sounding now, both hands.
+    // ~25 times a second is enough to separate sixteenths and to
+    // follow each note's decay, and keeps the FFT cost trivial.
+    if (
+      this.polyphonic &&
+      isSounding &&
+      t - this.lastPolyAt > 0.04 &&
+      rms > threshold * 1.15
+    ) {
+      this.lastPolyAt = t;
+      const len = this.timeData.length;
+      const shortWin =
+        len >= 4096 ? this.timeData.subarray(len - 4096) : this.timeData;
+      const longWin = len >= 8192 ? this.timeData.subarray(len - 8192) : null;
+      const detected = detectPolyphonicNotes(
+        magnitudeSpectrum(shortWin),
+        longWin ? magnitudeSpectrum(longWin) : null,
+        this.sampleRate,
+      );
+      this.polySamples.push({ t, notes: detected });
+      if (detected.length > 0) {
+        this.currentPoly = detected;
+        this.polyAt = t;
+      }
+    }
+    const polyFresh = this.polyphonic && t - this.polyAt <= 0.35;
+    const currentMidis = polyFresh
+      ? this.currentPoly.map((note) => note.midi)
+      : this.currentMidi != null
+        ? [Math.round(this.currentMidi)]
+        : [];
+    const noteLabel =
+      polyFresh && this.currentPoly.length > 0
+        ? this.currentPoly.map((note) => noteName(note.midi)).join("＋")
+        : this.currentNote;
+
+    this.levelPeak = Math.max(this.levelPeak * 0.9, Math.min(1, rms * 5));
+    this.history.push({
+      t,
+      rms,
+      onset: onsetNow,
+      midi: isSounding && t - this.midiAt <= 0.45 ? this.currentMidi : null,
+      midis: isSounding ? currentMidis : [],
+    });
+    // The bar only ever shows the last stretch; keep a bounded window so
+    // a long session does not accumulate points nobody will draw.
+    while (this.history.length > 0 && (this.history[0]?.t ?? t) < t - 45) {
+      this.history.shift();
+    }
+
+    if (t - this.lastUpdateAt > 0.1) {
+      this.lastUpdateAt = t;
+      const segmentFirstOnset = this.onsetTimes[this.segmentOnsetStartIdx];
+      this.onUpdate({
+        elapsedSec: this.firstSoundAt != null ? t - this.firstSoundAt : t,
+        level: this.levelPeak,
+        sounding: this.sounding,
+        onsetCount: this.onsetTimes.length,
+        pauseCount: this.pauseCount,
+        noteLabel,
+        midi: this.currentMidi,
+        midis: currentMidis,
+        history: this.history,
+        segmentSec: segmentFirstOnset != null ? Math.max(0, t - segmentFirstOnset) : 0,
+        segmentOnsetCount: this.onsetTimes.length - this.segmentOnsetStartIdx,
+        silenceSec:
+          segmentFirstOnset != null && this.lastSoundAt != null
+            ? Math.max(0, t - this.lastSoundAt)
+            : 0,
+      });
+    }
+  }
+
+  /**
+   * Representative pitch per note between fromT and toT.
+   *
+   * Boundaries come from two sources, because either alone fails on
+   * real practice: onsets (a piano note, a repeated あー) and sustained
+   * pitch changes (a legato sung scale ドシラソ… has almost no energy
+   * onset between notes, so onset-only splitting merged some notes
+   * into a phantom slide and chopped others at attack transients).
+   * Each segment's pitch is a trimmed median of its samples — octave
+   * misreads folded back toward the median, far samples excluded —
+   * skipping the first moments where pitch is still settling.
+   */
+  /**
+   * Notes between fromT and toT, polyphonically: simultaneous
+   * notes stay simultaneous (ド3 under ミ4 is two notes, not one
+   * misread pitch), so the score can put each hand on its staff
+   * and the words can talk about both hands. The monophonic line
+   * still contributes where polyphony heard nothing at all (a
+   * breathy or very soft passage), but never on top of a chord it
+   * would only misread.
+   */
+  private noteEventsBetween(fromT: number, toT: number): NoteEvent[] {
+    const poly = this.polyNoteEventsBetween(fromT, toT);
+    const mono = this.monoNoteEventsBetween(fromT, toT);
+    if (poly.length === 0) return mono;
+    const merged = [...poly];
+    for (const note of mono) {
+      const covered = poly.some((other) => {
+        const overlap =
+          Math.min(note.start + note.dur, other.start + other.dur) -
+          Math.max(note.start, other.start);
+        if (overlap > note.dur * 0.3) return true;
+        // The same pitch already heard polyphonically is the
+        // same sound, however long the monophonic segment rings
+        // on past it (a final chord's tail once re-entered as a
+        // second, phantom note this way).
+        if (Math.abs(other.midi - note.midi) <= 1 && overlap > 0.08) return true;
+        // An octave/harmonic shadow starting inside a polyphonic
+        // note's ring is that note's tail, not a new note.
+        const interval = Math.abs(other.midi - note.midi);
+        return (
+          (interval === 12 || interval === 19 || interval === 24) &&
+          note.start >= other.start - 0.05 &&
+          note.start <= other.start + other.dur
+        );
+      });
+      if (!covered) merged.push(note);
+    }
+    return merged.sort((a, b) => a.start - b.start || a.midi - b.midi);
+  }
+
+  /**
+   * Turn the polyphonic samples into note events, one run per
+   * pitch. A run is split where the same pitch is struck again —
+   * its amplitude decays, then jumps back up at an onset — so a
+   * returning ソ4 is a new note, not one long ring. Each note's
+   * start is trimmed to where its amplitude actually rose (and
+   * snapped to the onset that caused it), and its end to where
+   * the decay falls below a third of its peak: a bass note that
+   * marks the downbeat is written as the quarter it was played
+   * as, not as the whole time its ring stayed audible. Brief
+   * leakage shadows beside a strong note (an attack transient
+   * reading as its neighbour for a sample or two) are dropped.
+   */
+  private polyNoteEventsBetween(fromT: number, toT: number): NoteEvent[] {
+    if (!this.polyphonic) return [];
+    const samples = this.polySamples.filter(
+      (sample) => sample.t >= fromT - 0.2 && sample.t <= toT,
+    );
+    if (samples.length === 0) return [];
+
+    interface RunSample {
+      t: number;
+      amp: number;
+    }
+    const runs = new Map<number, RunSample[][]>();
+    const open = new Map<number, { run: RunSample[]; lastT: number }>();
+    for (const sample of samples) {
+      for (const note of sample.notes) {
+        const existing = open.get(note.midi);
+        if (existing && sample.t - existing.lastT <= 0.14) {
+          existing.run.push({ t: sample.t, amp: note.amp });
+          existing.lastT = sample.t;
+        } else {
+          const run = [{ t: sample.t, amp: note.amp }];
+          const list = runs.get(note.midi) ?? [];
+          list.push(run);
+          runs.set(note.midi, list);
+          open.set(note.midi, { run, lastT: sample.t });
+        }
+      }
+    }
+
+    const onsets = this.onsetTimes.filter((t) => t >= fromT - 0.3 && t <= toT);
+    const notes: NoteEvent[] = [];
+    for (const [midi, midiRuns] of runs) {
+      for (const run of midiRuns) {
+        if (run.length < 3) continue;
+        const runPeak = Math.max(...run.map((sample) => sample.amp));
+        // Split at re-attacks: decay to a trough, then a sharp
+        // rise back toward the peak, at (or very near) an onset.
+        const segments: RunSample[][] = [];
+        let segStart = 0;
+        let segPeak = run[0]?.amp ?? 0;
+        let troughIdx = 0;
+        let troughAmp = segPeak;
+        for (let i = 1; i < run.length; i++) {
+          const sample = run[i];
+          if (!sample) continue;
+          segPeak = Math.max(segPeak, sample.amp);
+          if (sample.amp < troughAmp) {
+            troughAmp = sample.amp;
+            troughIdx = i;
+          }
+          const trough = run[troughIdx];
+          if (!trough) continue;
+          const riseRatio = troughAmp > 0 ? sample.amp / troughAmp : 0;
+          const onsetNear = onsets.some(
+            (onset) => Math.abs(onset - trough.t) <= 0.18 || Math.abs(onset - sample.t) <= 0.12,
+          );
+          if (
+            i - segStart >= 4 &&
+            troughIdx > segStart &&
+            sample.t - trough.t <= 0.24 &&
+            troughAmp <= segPeak * 0.4 &&
+            sample.amp >= runPeak * 0.35 &&
+            riseRatio >= 2.1 &&
+            onsetNear
+          ) {
+            segments.push(run.slice(segStart, troughIdx + 1));
+            segStart = troughIdx;
+            segPeak = sample.amp;
+            troughIdx = i;
+            troughAmp = sample.amp;
+          }
+        }
+        segments.push(run.slice(segStart));
+
+        for (const segment of segments) {
+          if (segment.length < 3) continue;
+          let peakIdx = 0;
+          for (let i = 1; i < segment.length; i++) {
+            if ((segment[i]?.amp ?? 0) > (segment[peakIdx]?.amp ?? 0)) peakIdx = i;
+          }
+          const peak = segment[peakIdx]?.amp ?? 0;
+          if (peak <= 0) continue;
+          // Trim the leakage head and the decay tail.
+          let startIdx = peakIdx;
+          while (startIdx > 0 && (segment[startIdx - 1]?.amp ?? 0) > peak * 0.3) {
+            startIdx -= 1;
+          }
+          let endIdx = peakIdx;
+          while (endIdx < segment.length - 1) {
+            const nextAmp = segment[endIdx + 1]?.amp ?? 0;
+            const afterAmp = segment[endIdx + 2]?.amp ?? 0;
+            if (nextAmp > peak * 0.16 || (nextAmp > peak * 0.1 && afterAmp > peak * 0.16)) {
+              endIdx += 1;
+            } else break;
+          }
+          if (endIdx - startIdx < 2) continue;
+          let start = (segment[startIdx]?.t ?? fromT) - 0.04;
+          const end = (segment[endIdx]?.t ?? start) + 0.04;
+          // Snap the start to the onset that struck it, so both
+          // hands of a chord share one start and the beat grid
+          // origin is the attack, not the detector's lag.
+          let bestOnset: number | null = null;
+          for (const onset of onsets) {
+            if (onset >= start - 0.12 && onset <= start + 0.08) {
+              if (bestOnset == null || Math.abs(onset - start) < Math.abs(bestOnset - start)) {
+                bestOnset = onset;
+              }
+            }
+          }
+          if (bestOnset != null) start = bestOnset;
+          if (start < fromT - 0.05 || start > toT) continue;
+          const dur = Math.max(0.085, Math.min(3, end - start));
+          notes.push({ midi, drift: 0, dur, start, strength: peak });
+        }
+      }
+    }
+
+    // Drop leakage shadows: a much weaker note hugging a strong
+    // one (within two semitones, or sitting exactly on its
+    // harmonic) that starts with it is the strong note's skirt or
+    // partial, not a played note. A real soft neighbour or octave
+    // at under a third of the strong note's amplitude is the
+    // price — far rarer in practice than the shadows.
+    // A decaying note's tail can reappear as its own octave-below
+    // shadow (or a second segment of itself) once the fundamental
+    // fades and the harmonics are all that is left. With no onset
+    // striking it, that tail belongs to the note already sounding:
+    // extend that note instead of writing a phantom.
+    notes.sort((a, b) => a.start - b.start || a.midi - b.midi);
+    const mergedTails: NoteEvent[] = [];
+    for (const note of notes) {
+      const struck = onsets.some(
+        (onset) => onset >= note.start - 0.1 && onset <= note.start + 0.1,
+      );
+      const parent = struck
+        ? undefined
+        : mergedTails.find(
+            (other) =>
+              (other.midi === note.midi || other.midi === note.midi + 12) &&
+              other.start < note.start &&
+              other.start + other.dur >= note.start - 0.2 &&
+              (other.strength ?? 0) >= (note.strength ?? 0) * 0.45,
+          );
+      if (parent) {
+        parent.dur = Math.min(3, Math.max(parent.dur, note.start + note.dur - parent.start));
+      } else {
+        mergedTails.push(note);
+      }
+    }
+    notes.length = 0;
+    notes.push(...mergedTails);
+    const maxPeak = Math.max(0, ...notes.map((note) => note.strength ?? 0));
+    const kept = notes.filter((note) => {
+      const strength = note.strength ?? 0;
+      if (strength < maxPeak * 0.1 && note.dur < 0.3) return false;
+      return !notes.some((other) => {
+        if (other === note) return false;
+        const otherStrength = other.strength ?? 0;
+        if (otherStrength <= strength / 0.3) return false;
+        if (Math.abs(other.start - note.start) > 0.12) return false;
+        const interval = note.midi - other.midi;
+        return Math.abs(interval) <= 2 || interval === 12 || interval === 19 || interval === 24;
+      });
+    });
+    return kept.sort((a, b) => a.start - b.start || a.midi - b.midi);
+  }
+
+  private monoNoteEventsBetween(fromT: number, toT: number): NoteEvent[] {
+    const samples = this.pitchSamples.filter(
+      (sample) => sample.t >= fromT && sample.t <= toT,
+    );
+    if (samples.length === 0) return [];
+
+    // Sustained pitch-change boundaries: the recent samples sit at
+    // least ~1.4 semitones from the current segment's median, all on
+    // the same side. A scale step is 1-2 semitones, so the threshold
+    // must stay low; vibrato stays within it and the segment must
+    // already be established before it can be split.
+    const pitchBounds: number[] = [];
+    let segStartIdx = 0;
+    for (let i = 2; i < samples.length; i++) {
+      const segStart = samples[segStartIdx];
+      const current = samples[i];
+      if (!segStart || !current) continue;
+      // A sixteenth segment is ~0.13s; the segment only has to be
+      // established enough for its median to mean something, or a
+      // fast figure whose onsets were missed can never be split
+      // by pitch either.
+      if (current.t - segStart.t < 0.12) continue;
+      const segMedian = median(
+        samples.slice(segStartIdx, Math.max(segStartIdx + 1, i - 2)).map((x) => x.midi),
+      );
+      const recent = samples.slice(i - 2, i + 1);
+      const recentMedian = median(recent.map((x) => x.midi));
+      if (segMedian == null || recentMedian == null) continue;
+      const shift = recentMedian - segMedian;
+      if (Math.abs(shift) < 1.4) continue;
+      const confirmed = recent.every(
+        (x) => Math.sign(x.midi - segMedian) === Math.sign(shift) && Math.abs(x.midi - segMedian) >= 0.9,
+      );
+      if (!confirmed) continue;
+      const boundAt = recent[0]?.t ?? current.t;
+      pitchBounds.push(boundAt);
+      segStartIdx = i - 2;
+      i += 2;
+    }
+
+    // Merge boundary sources, keeping a minimum spacing so attack
+    // transients cannot chop one note into slivers.
+    const onsetBounds = this.onsetTimes.filter((t) => t >= fromT && t <= toT);
+    const allBounds = [...onsetBounds, ...pitchBounds].sort((a, b) => a - b);
+    const bounds: number[] = [];
+    for (const bound of allBounds) {
+      const prev = bounds[bounds.length - 1];
+      // Sixteenth notes at a moderate tempo start ~0.13s apart;
+      // the minimum spacing stays below that so they are not
+      // merged into one note, while attack transients closer
+      // than this still cannot chop a note into slivers.
+      if (prev == null || bound - prev >= 0.11) bounds.push(bound);
+    }
+    if (bounds.length === 0) bounds.push(fromT);
+    // Sound before the first boundary (the first note's attack may
+    // precede its first onset stamp) belongs to the first note.
+    const firstSample = samples[0];
+    if (firstSample && (bounds[0] ?? fromT) > firstSample.t + 0.24) {
+      bounds.unshift(firstSample.t);
+    }
+
+    const notes: NoteEvent[] = [];
+    for (let i = 0; i < bounds.length; i++) {
+      const start = bounds[i] ?? fromT;
+      const end = bounds[i + 1] ?? toT;
+      if (end - start < 0.085) continue;
+      // Skip the first moments of the segment: the analyser
+      // window still holds the previous note there, and for a
+      // sixteenth that lag made each segment report the pitch
+      // before it. Fall back to the whole segment when it is too
+      // short to have settled samples.
+      let segSamples = samples.filter(
+        (sample) => sample.t >= start + 0.045 && sample.t < Math.min(end, start + 3),
+      );
+      if (segSamples.length === 0) {
+        segSamples = samples.filter(
+          (sample) => sample.t >= start + 0.01 && sample.t < Math.min(end, start + 3),
+        );
+      }
+      if (segSamples.length === 0) continue;
+      // Trimmed representative: fold octave misreads toward the
+      // median, drop samples far from it, then take the median again.
+      const rough = median(segSamples.map((sample) => sample.midi));
+      if (rough == null) continue;
+      const folded = segSamples.map((sample) => {
+        let value = sample.midi;
+        while (value - rough > 9) value -= 12;
+        while (rough - value > 9) value += 12;
+        return { t: sample.t, midi: value };
+      });
+      const keptSamples = folded.filter((sample) => Math.abs(sample.midi - rough) <= 4);
+      const kept = keptSamples.map((sample) => sample.midi);
+      const med = median(kept.length > 0 ? kept : folded.map((sample) => sample.midi));
+      if (med == null) continue;
+      let drift = 0;
+      if (kept.length >= 6 && end - start >= 0.8) {
+        const third = Math.floor(kept.length / 3);
+        const head = median(kept.slice(0, third));
+        const tail = median(kept.slice(-third));
+        if (head != null && tail != null) drift = tail - head;
+      }
+      // A note followed by the next note fills up to that boundary
+      // (legato quarters whose decay drops below the pitch
+      // threshold early are still quarters, not eighths with
+      // rests). But a segment followed by real silence must not
+      // inherit it: the last note before a thinking pause used to
+      // absorb the whole pause (capped at 3s) and was written as
+      // a tied whole note in the rest bar. When the pitch samples
+      // stop well before the next boundary, the note ends shortly
+      // after its last sample and the silence becomes rests. The
+      // final segment keeps the boundary: stopping while a note
+      // rings does not shorten it.
+      // Any pitch sample in the segment, not only the ones kept
+      // for the representative pitch: a decaying note whose last
+      // samples read as a harmonic is still sounding, and using
+      // only kept samples shortened it to a dotted eighth.
+      const lastKept = segSamples[segSamples.length - 1];
+      const isLastSegment = i === bounds.length - 1;
+      // Samples stopping a little before the next note is decay,
+      // not a rest: the note fills to the boundary. A longer gap
+      // is real silence and becomes rests, with only a short tail
+      // after the last sample — a longer allowance wrote a
+      // quarter ringing into a quarter rest as a dotted quarter
+      // tied over the rest, and the rest disappeared. Before a
+      // long pause the tail is longer, because a decaying last
+      // note's samples stop well before its written value ends
+      // and it was written as a dotted eighth plus a rest.
+      const sampleGap = lastKept ? end - lastKept.t : 0;
+      const soundingEnd =
+        lastKept && !isLastSegment && sampleGap > 0.42
+          ? Math.min(end, lastKept.t + (sampleGap > 1.2 ? 0.2 : 0.05))
+          : end;
+      notes.push({
+        midi: Math.round(med),
+        drift,
+        dur: Math.max(0.085, Math.min(end, start + 3, soundingEnd) - start),
+        start,
+      });
+    }
+    return cleanNoteEvents(notes);
+  }
+
+  private estimatePitch(): number | null {
+    // Estimate from the most recent half of the analyser window
+    // first: the full 2048-sample window still holds the previous
+    // note for ~46ms, which is a third of a sixteenth, and that
+    // lag made short segments report the pitch before them. The
+    // half window cannot see below ~86Hz, so a low reading (or
+    // none) falls back to the full window, where low notes and
+    // voice fundamentals live.
+    const len = this.timeData.length;
+    const half = this.timeData.subarray(Math.max(0, len - 1024));
+    const recent = yinPitch(half, this.sampleRate);
+    if (recent != null && recent >= 150) return this.suppressHarmonic(recent);
+    const freq = yinPitch(this.timeData.subarray(Math.max(0, len - 2048)), this.sampleRate);
+    if (freq == null) return recent != null ? this.suppressHarmonic(recent) : null;
+    return this.suppressHarmonic(freq);
+  }
+
+  /**
+   * Periodicity alone cannot tell a fundamental from a strong
+   * harmonic: a voice whose formants boost the 4th or 8th harmonic can
+   * read two octaves too high (a sung ミ arriving as ミ6). The spectrum
+   * can tell — if real energy is sounding at half of the candidate
+   * frequency, that lower pitch is the fundamental and the
+   * candidate was its harmonic, so step down and check again. A
+   * genuinely high note has nothing sounding below it and stays put.
+   */
+  private suppressHarmonic(freq: number): number {
+    this.analyser.getFloatFrequencyData(this.freqData);
+    const binHz = this.sampleRate / this.analyser.fftSize;
+    const powerAt = (hz: number): number => {
+      const center = hz / binHz;
+      // One bin either side at most: wider windows at low frequencies
+      // reach into the fundamental's own spectral leakage and would
+      // report a phantom subharmonic an octave below a true low note.
+      const radius = center >= 16 ? 1 : 0;
+      let peak = 0;
+      const from = Math.max(1, Math.round(center) - radius);
+      const to = Math.min(this.freqData.length - 1, Math.round(center) + radius);
+      for (let i = from; i <= to; i++) {
+        const power = Math.pow(10, (this.freqData[i] ?? -100) / 10);
+        if (power > peak) peak = power;
+      }
+      return peak;
+    };
+    let peakPower = 0;
+    for (let i = 1; i < this.freqData.length; i++) {
+      if (i * binHz > 4000) break;
+      const power = Math.pow(10, (this.freqData[i] ?? -100) / 10);
+      if (power > peakPower) peakPower = power;
+    }
+    if (peakPower <= 0) return freq;
+
+    let result = freq;
+    for (let step = 0; step < 3; step++) {
+      const candidatePower = powerAt(result);
+      let divided = false;
+      // Divisor 3 first: a candidate on the 3rd harmonic (an octave
+      // plus a fifth up) also has energy at its half — the 1.5x
+      // point is not a harmonic of the fundamental, but formants can
+      // fill it — so check the deeper fundamental before halving.
+      for (const divisor of [3, 2]) {
+        const sub = result / divisor;
+        // Below ~85Hz the FFT bins are too wide to tell a real
+        // subharmonic from leakage of the candidate itself.
+        if (sub < 85) continue;
+        const subPower = powerAt(sub);
+        // The lower pitch must be genuinely sounding, not spectrum
+        // noise — but a voice's fundamental can carry only a percent
+        // or two of the power of its formant-boosted harmonic, so the
+        // bar is low; a genuinely high note has essentially nothing
+        // at half or a third of its frequency. The 3rd-harmonic
+        // check is stricter, since dividing a true note by 3 lands
+        // where another chord tone might coincidentally sit.
+        const ratio = divisor === 3 ? 0.05 : 0.015;
+        const peakRatio = divisor === 3 ? 0.02 : 0.006;
+        if (subPower >= candidatePower * ratio && subPower >= peakPower * peakRatio) {
+          result = sub;
+          divided = true;
+          break;
+        }
+      }
+      if (!divided) break;
+    }
+    return result;
+  }
+}
+
+// --- Demo performance (clearly labelled; never saved as a session) ---
+
+interface DemoNote {
+  midi: number;
+  at: number; // seconds
+  dur: number;
+  gain: number;
+}
+
+// The demo is played in 4/4 with the accents a pianist would give it:
+// a left-hand bass note and a melody accent on each downbeat, a
+// lighter secondary accent on beat 3, and beats 2 and 4 played
+// weakly. Even accents support no meter estimate (see estimateMeter),
+// so without this the feedback score could never show the time
+// signature and barlines it draws for a real performance with a
+// clear strong beat. The thinking pause between phrases also lands
+// on a downbeat, so the second phrase keeps the same bar phase.
+const DEMO_BEAT_SEC = 0.53; // ≈ BPM 113
+const DEMO_START_SEC = 0.2;
+// Melody gain by position in the bar: strong, weak, medium, weak.
+const DEMO_MELODY_GAIN = [0.62, 0.34, 0.38, 0.34];
+
+function demoMelody(midi: number, beat: number, dur = 1.05): DemoNote {
+  return {
+    midi,
+    at: DEMO_START_SEC + beat * DEMO_BEAT_SEC,
+    dur,
+    gain: DEMO_MELODY_GAIN[beat % 4] ?? 0.38,
+  };
+}
+
+function demoBass(midi: number, beat: number, dur = 0.95): DemoNote {
+  // Short ring: the bass marks the downbeat, then gets out of the
+  // melody's way instead of blurring its pitch for the whole bar.
+  return { midi, at: DEMO_START_SEC + beat * DEMO_BEAT_SEC, dur, gain: 0.44 };
+}
+
+export const DEMO_NOTES: DemoNote[] = [
+  // First phrase: two bars, resolving onto the next downbeat.
+  demoBass(48, 0),
+  demoMelody(64, 0),
+  demoMelody(67, 1),
+  demoMelody(72, 2),
+  demoMelody(67, 3),
+  demoBass(45, 4),
+  demoMelody(69, 4),
+  demoMelody(67, 5),
+  demoMelody(64, 6),
+  demoMelody(62, 7),
+  { ...demoBass(48, 8, 1.1), gain: 0.42 },
+  { ...demoMelody(64, 8, 1.5), gain: 0.54 },
+  // A thinking pause — long enough that the companion verbalizes
+  // this first phrase while the demo keeps playing. The second
+  // phrase starts on beat 20, a downbeat, keeping the bar phase.
+  demoBass(43, 20),
+  demoMelody(62, 20),
+  demoMelody(64, 21),
+  demoMelody(65, 22),
+  demoMelody(64, 23),
+  demoBass(48, 24),
+  demoMelody(62, 24),
+  demoMelody(60, 25),
+  demoMelody(62, 26),
+  // A breath on beat 27, then the final chord arpeggiated across
+  // the downbeat, the weak beat, and the secondary accent.
+  demoBass(48, 28, 1.8),
+  { ...demoMelody(64, 28, 2.6), gain: 0.54 },
+  { ...demoMelody(67, 29, 2.4), gain: 0.36 },
+  { ...demoMelody(72, 30, 2.6), gain: 0.46 },
+];
+
+export const DEMO_DURATION_SEC = 18.3;
+
+export function playDemo(ctx: AudioContext, destination: AudioNode): { stop: () => void } {
+  const master = ctx.createGain();
+  // Headroom for the accented downbeats, where bass and melody land
+  // together; clipping would flatten exactly the accent being played.
+  master.gain.value = 0.72;
+  master.connect(destination);
+  const startAt = ctx.currentTime + 0.05;
+  const oscillators: OscillatorNode[] = [];
+
+  for (const note of DEMO_NOTES) {
+    const freq = 440 * Math.pow(2, (note.midi - 69) / 12);
+    const t0 = startAt + note.at;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0, t0);
+    gain.gain.linearRampToValueAtTime(note.gain, t0 + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0008, t0 + note.dur);
+    gain.connect(master);
+    for (const [mult, amp, type] of [
+      [1, 1, "triangle"],
+      [2, 0.32, "sine"],
+      [3, 0.1, "sine"],
+    ] as const) {
+      const osc = ctx.createOscillator();
+      osc.type = type;
+      osc.frequency.value = freq * mult;
+      const oscGain = ctx.createGain();
+      oscGain.gain.value = amp;
+      osc.connect(oscGain);
+      oscGain.connect(gain);
+      osc.start(t0);
+      osc.stop(t0 + note.dur + 0.05);
+      oscillators.push(osc);
+    }
+  }
+
+  return {
+    stop: () => {
+      for (const osc of oscillators) {
+        try {
+          osc.stop();
+        } catch {
+          // already stopped
+        }
+      }
+      master.disconnect();
+    },
+  };
+}
