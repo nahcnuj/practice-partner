@@ -24,6 +24,13 @@
 // the gap stretches the grand staff without breaking any rule.
 // 練習相手 uses 0: the staff is a background image there, and the
 // pitch bar and the coaching words lead.
+//
+// Standing rule (user, 2026-12-13): whenever this score component
+// (or glyphs.ts) changes, a professional-pianist reviewer must look
+// at rendered screenshots of it — the demo result through the final
+// barline, plus a notation check covering accidentals, rests, dots
+// and flags — and their findings are fixed and re-reviewed before
+// the change ships. See AGENTS.md.
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { FeatureSummary, LiveState } from "./audio";
@@ -59,6 +66,13 @@ const BAR_WINDOW_SEC = 20;
 // (about 8.5 seconds per viewport width) so noteheads, accidentals,
 // and beams have room like a score; longer performances scroll.
 const FEEDBACK_WINDOW_SEC = 8.5;
+// Center-to-center pitch of staggered accidental columns in a chord,
+// in staff spaces: tight and uniform, so the leftmost sign of a
+// chord does not drift away from the chord it belongs to. The
+// rightmost column keeps a constant clearance from the notehead
+// (see the accidental drawing); every layout reserve for extra
+// columns uses this same pitch.
+const ACCIDENTAL_COLUMN_SPACES = 1.0;
 
 // Feedback score: the detected notes quantized onto the estimated beat
 // grid and written as notation — proper note values (dotted notes,
@@ -627,7 +641,7 @@ function scoreLayout(
   // before that notehead (and so, through the densest beat, the
   // bar); at a barline it is absorbed by the padding after the
   // previous bar instead.
-  accidentalNeeds: ReadonlyMap<number, { units: number; sinceBeat: number | null; columns: number }>,
+  accidentalNeeds: ReadonlyMap<number, { units: number; sinceBeat: number | null; columns: number; insetSpaces: number }>,
 ): {
   totalUnits: number;
   unitsAt: (beatPos: number) => number;
@@ -975,7 +989,7 @@ function scoreLayout(
     // its inset grows with the column count (2.2 spaces for one
     // column, one column width more for each extra).
     const barlineInsetUnits = nextOpensWithAccidental
-      ? (2.2 + Math.max(0, (accidentalNeeds.get(bar.end)?.columns ?? 1) - 1) * 1.15) / 1.85
+      ? (accidentalNeeds.get(bar.end)?.insetSpaces ?? 2.2) / 1.85
       : 0.46;
     let trail = 0;
     for (const event of events) {
@@ -1215,20 +1229,18 @@ function glyphPath(glyph: MusicGlyph): Path2D {
 // before the barline crowds it from the other side.
 function accidentalNeeds(
   quantized: QuantizedOverlay,
-): Map<number, { units: number; sinceBeat: number | null; columns: number }> {
-  const needs = new Map<number, { units: number; sinceBeat: number | null; columns: number }>();
+): Map<number, { units: number; sinceBeat: number | null; columns: number; insetSpaces: number }> {
+  const needs = new Map<number, { units: number; sinceBeat: number | null; columns: number; insetSpaces: number }>();
   const SPACES_PER_UNIT = 1.85;
   const spelledAll = spellNotes(quantized);
   // Signs in one chord stagger into columns to the left; reserve
   // a column of room for each extra sign at the same beat.
-  const signCounts = new Map<string, number>();
   const signsByChord = new Map<string, number[]>();
   spelledAll.forEach((spelled, index) => {
     if (!spelled.kind) return;
     const note = quantized.notes[index];
     if (!note) return;
     const key = `${note.staff}@${note.beatPos}`;
-    signCounts.set(key, (signCounts.get(key) ?? 0) + 1);
     const steps = signsByChord.get(key);
     if (steps) steps.push(spelled.step);
     else signsByChord.set(key, [spelled.step]);
@@ -1271,6 +1283,32 @@ function accidentalNeeds(
       placedSigns.reduce((max, sign) => Math.max(max, sign.column + 1), 1),
     );
   }
+  // A stem-down chord containing a second displaces the lower
+  // head to the left of the stem (see the drawing), and that
+  // head's sign is placed from the displaced head — so the
+  // whole sign column sits one head-width further left than the
+  // column count alone suggests. Without reserving that shift,
+  // the leftmost sign of such a chord opening a bar lands on or
+  // before the barline, detached from its chord.
+  const displacedShift = (staff: StaffKind, beatPos: number): number => {
+    const steps = quantized.notes
+      .map((note, index) => ({ note, step: spelledAll.get(index)?.step }))
+      .filter(({ note }) => note.staff === staff && Math.abs(note.beatPos - beatPos) <= 1e-6)
+      .map(({ step }) => step)
+      .filter((step): step is number => step != null)
+      .sort((a, b) => a - b);
+    if (steps.length < 2) return 0;
+    const middle = staff === "treble" ? 34 : 22;
+    const farthest = steps.reduce((best, step) =>
+      Math.abs(step - middle) > Math.abs(best - middle) ||
+      (Math.abs(step - middle) === Math.abs(best - middle) && step >= middle)
+        ? step
+        : best,
+    );
+    if (farthest < middle) return 0; // stem up: displacement is rightward
+    const hasSecond = steps.some((step, i) => i > 0 && step - (steps[i - 1] ?? step) === 1);
+    return hasSecond ? 1.18 : 0;
+  };
   spelledAll.forEach((spelled, index) => {
     if (!spelled.kind) return;
     const note = quantized.notes[index];
@@ -1291,26 +1329,27 @@ function accidentalNeeds(
     const prevExtent = prevDotted ? 1.14 : 0.55;
     const rel = (beatPos - quantized.firstDownbeatBeat) / quantized.layoutBeatsPerBar;
     const opensBar = beatPos > 1e-6 && Math.abs(rel - Math.round(rel)) < 1e-6;
-    const extraSigns = Math.max(
-      0,
-      (signCounts.get(`${note.staff}@${beatPos}`) ?? 1) - 1,
-    );
+    const columns = columnCounts.get(`${note.staff}@${beatPos}`) ?? 1;
+    const shift = displacedShift(note.staff, beatPos);
+    const insetSpaces =
+      2.2 + Math.max(0, columns - 1) * ACCIDENTAL_COLUMN_SPACES + shift;
     const spaces =
       (opensBar
-        ? prevExtent + 0.35 + 2.2
-        : prevExtent + 0.32 + signWidth + 0.42 + 0.55) +
-      extraSigns * 1.15;
+        ? prevExtent + 0.35 + insetSpaces
+        : prevExtent + 0.32 + signWidth + 0.42 + 0.55 + shift) +
+      Math.max(0, columns - 1) * ACCIDENTAL_COLUMN_SPACES;
     const units = spaces / SPACES_PER_UNIT;
-    const columns = columnCounts.get(`${note.staff}@${beatPos}`) ?? 1;
     const existing = needs.get(beatPos);
     if (!existing || units > existing.units) {
       needs.set(beatPos, {
         units,
         sinceBeat: prev?.beatPos ?? null,
         columns: Math.max(columns, existing?.columns ?? 0),
+        insetSpaces: Math.max(insetSpaces, existing?.insetSpaces ?? 0),
       });
-    } else if (columns > existing.columns) {
-      existing.columns = columns;
+    } else {
+      if (columns > existing.columns) existing.columns = columns;
+      if (insetSpaces > existing.insetSpaces) existing.insetSpaces = insetSpaces;
     }
   });
   return needs;
@@ -1531,7 +1570,7 @@ export function GrandStaff({
     // rounded corner of the bar's container.
     const timeSigWidth =
       compact && quantized?.beatsPerBar != null
-        ? staffSpace * (String(quantized.beatsPerBar).length * 0.95 + 1.55)
+        ? staffSpace * (String(quantized.beatsPerBar).length * 1.05 + 1.45)
         : 0;
     const clefColumn = Math.round(32 + staffSpace * 3.15 + timeSigWidth);
     // The gap opens around middle C (step 28): treble-side steps
@@ -1595,14 +1634,14 @@ export function GrandStaff({
     // a notehead's center would, so a note in one staff and a rest
     // in the other starting on the same beat line up vertically.
     const spelled = quantized ? spellNotes(quantized) : new Map<number, SpelledNote>();
-    const accNeeds = quantized ? accidentalNeeds(quantized) : new Map<number, { units: number; sinceBeat: number | null; columns: number }>();
+    const accNeeds = quantized ? accidentalNeeds(quantized) : new Map<number, { units: number; sinceBeat: number | null; columns: number; insetSpaces: number }>();
     // A sign on the very first note needs its room before the
     // notehead, clear of the time signature.
     const scoreX0 =
       clefColumn +
       16 +
       (accNeeds.has(0)
-        ? staffSpace * (1.35 + Math.max(0, (accNeeds.get(0)?.columns ?? 1) - 1) * 1.15)
+        ? staffSpace * (1.35 + Math.max(0, (accNeeds.get(0)?.insetSpaces ?? 2.2) - 2.2))
         : 0);
     const layout = quantized ? scoreLayout(quantized, accNeeds) : null;
     // 31px per unit is the engraved size the spacing minima are
@@ -1681,8 +1720,7 @@ export function GrandStaff({
     // spare (the layout reserved the matching room before it).
     const barlineInsetFor = (beatPos: number) =>
       accNeeds.has(beatPos)
-        ? staffSpace *
-          (2.2 + Math.max(0, (accNeeds.get(beatPos)?.columns ?? 1) - 1) * 1.15)
+        ? staffSpace * (accNeeds.get(beatPos)?.insetSpaces ?? 2.2)
         : barlineInset;
     const xFor = quantized
       ? (t: number) => xForBeat((t - quantized.origin) / quantized.beatSec)
@@ -1773,13 +1811,17 @@ export function GrandStaff({
           midi: note.midi,
           from: note.beatPos,
           to: note.beatPos + note.durBeats,
-          // Where the detected sound itself ended on the written
-          // grid. The trace is clipped here as well as at the
-          // written end, so it never trails past the sound into a
-          // rest, across a barline, or beyond the final barline.
-          traceTo:
-            note.beatPos +
-            Math.min(note.durBeats, Math.max(0.05, note.rawDurBeats)),
+          // The trace runs to the written end of the note, but
+          // only where history samples actually carry the pitch:
+          // a piano tone keeps sounding (decaying) under its
+          // written value long after the detector's trimmed note
+          // duration ends, and clipping to that trimmed duration
+          // left the trace as a fragment behind each notehead.
+          // Samples are the evidence — where the sound stopped,
+          // history has no pitch and nothing is drawn — and the
+          // written end still cuts the trace before a rest, a
+          // barline, or the final barline.
+          traceTo: note.beatPos + note.durBeats,
         }))
       : [];
     // A trace sample's beat position on the written grid (the
@@ -1878,6 +1920,11 @@ export function GrandStaff({
       points: { x: number; y: number }[];
       levelSum: number;
       segments: number;
+      // The written note this run belongs to (beat positions), so
+      // fragments of one note can be merged and the band carried
+      // continuously through the note's written span.
+      spanFrom: number;
+      spanTo: number;
     }
     const traceRuns: TraceRun[] = [];
     const appendTraceSegment = (
@@ -1887,6 +1934,7 @@ export function GrandStaff({
       ex: number,
       ey: number,
       level: number,
+      span: { from: number; traceTo: number } | null,
     ) => {
       let run: TraceRun | undefined;
       for (let i = traceRuns.length - 1; i >= 0; i--) {
@@ -1895,6 +1943,7 @@ export function GrandStaff({
         if (!candidate || !last) continue;
         if (
           Math.abs(candidate.midi - midi) <= 1.2 &&
+          candidate.spanFrom === (span?.from ?? -1) &&
           sx - last.x >= -1 &&
           sx - last.x <= 3 &&
           Math.abs(sy - last.y) <= staffSpace * 0.75
@@ -1904,7 +1953,7 @@ export function GrandStaff({
         }
       }
       if (!run) {
-        run = { midi, points: [], levelSum: 0, segments: 0 };
+        run = { midi, points: [], levelSum: 0, segments: 0, spanFrom: span?.from ?? -1, spanTo: span?.traceTo ?? -1 };
         traceRuns.push(run);
       }
       const last = run.points[run.points.length - 1];
@@ -1935,27 +1984,51 @@ export function GrandStaff({
       const thickness = compact
         ? staffSpace * (0.52 + level * 0.15)
         : 2.8 + level * 2.6;
-      const prevMidi =
+      // Join to the most recent sample carrying this pitch, not
+      // only the immediately previous frame: the polyphonic
+      // detector drops a decaying note for a few frames at a
+      // time, and joining frame-to-frame only left the trace
+      // fragmented behind the noteheads. Bridging up to 0.35s
+      // within the same written span (the span clip below still
+      // cuts at rests and barlines) keeps the band continuous
+      // while the sound continues, at the same pale alpha.
+      let prevPoint = prev;
+      let prevMidi =
         prev != null
           ? pointMidis(prev).find((candidate) => Math.abs(candidate - midi) <= 1.2)
           : undefined;
+      if (quantized && prevMidi == null) {
+        for (let j = i - 2; j >= 0; j--) {
+          const candidate = points[j];
+          if (!candidate || point.t - candidate.t > 0.35) break;
+          const found = pointMidis(candidate).find(
+            (other) => Math.abs(other - midi) <= 1.2,
+          );
+          if (found != null) {
+            prevPoint = candidate;
+            prevMidi = found;
+            break;
+          }
+        }
+      }
       const joined =
-        prev != null &&
+        prevPoint != null &&
         prevMidi != null &&
-        traceInRange(prev.t, prevMidi) &&
-        point.t - prev.t <= 0.15;
+        traceInRange(prevPoint.t, prevMidi) &&
+        point.t - prevPoint.t <= (quantized ? 0.35 : 0.15);
       g.strokeStyle = colorFor(midi);
       g.fillStyle = colorFor(midi);
       g.globalAlpha = compact ? 0.05 + level * 0.03 : 0.66 + level * 0.3;
-      if (joined && prev != null && prevMidi != null) {
+      if (joined && prevPoint != null && prevMidi != null) {
         const pointMidi = midi;
         g.lineWidth = thickness;
-        let x0 = xForTrace(prev.t, prevMidi);
+        let x0 = xForTrace(prevPoint.t, prevMidi);
         let xEnd = x;
         let y0 = traceY(prevMidi);
         let y1 = traceY(midi);
+        let traceSpan: { from: number; traceTo: number } | null = null;
         if (quantized) {
-          const beat0 = traceBeat(prev.t, prevMidi);
+          const beat0 = traceBeat(prevPoint.t, prevMidi);
           const beat1 = traceBeat(point.t, midi);
           const span =
             spanForTrace(pointMidi, Math.min(beat1, Math.max(beat0, beat1))) ??
@@ -1967,6 +2040,7 @@ export function GrandStaff({
                 candidate.from < beat1,
             );
           if (!span) continue;
+          traceSpan = span;
           const clipped0 = Math.max(beat0, span.from);
           const clipped1 = Math.min(beat1, span.traceTo);
           if (clipped1 - clipped0 < 0.01) continue;
@@ -2009,7 +2083,7 @@ export function GrandStaff({
           const sy = y0 + (y1 - y0) * t0;
           const ey = y0 + (y1 - y0) * t1;
           if (quantized) {
-            appendTraceSegment(midi, sx, sy, ex, ey, level);
+            appendTraceSegment(midi, sx, sy, ex, ey, level, traceSpan);
           } else {
             g.beginPath();
             g.moveTo(sx, sy);
@@ -2027,11 +2101,55 @@ export function GrandStaff({
       }
     }
     if (quantized) {
+      // Merge the fragments of each written note into one run and
+      // carry the band continuously from the note's start to its
+      // written end (stopping short of the next symbol). The
+      // detector drops a decaying piano tone well before its
+      // written value ends, so sample segments alone read as
+      // fragments behind the noteheads; the written value itself
+      // was already figured from how long the sound rang (it
+      // fills to the next note only when the ring supports it),
+      // so the band through that span is where the sound
+      // continued, at the same pale alpha. Sample points inside
+      // the span keep their own heights, so a drifting pitch
+      // still shows its drift.
+      const mergedRuns: TraceRun[] = [];
+      for (const run of traceRuns) {
+        const existing = mergedRuns.find(
+          (candidate) =>
+            Math.abs(candidate.midi - run.midi) <= 1.2 &&
+            candidate.spanFrom === run.spanFrom,
+        );
+        if (existing) {
+          existing.points.push(...run.points);
+          existing.levelSum += run.levelSum;
+          existing.segments += run.segments;
+        } else {
+          mergedRuns.push({ ...run, points: [...run.points] });
+        }
+      }
+      for (const run of mergedRuns) {
+        run.points.sort((a, b) => a.x - b.x);
+        const first = run.points[0];
+        const last = run.points[run.points.length - 1];
+        if (!first || !last || run.spanFrom < 0) continue;
+        const startX = xForBeat(run.spanFrom);
+        let endX = xForBeat(run.spanTo);
+        if (run.spanTo < quantized.endBeat - 1e-6) endX -= 3;
+        for (const bx of traceBarlineXs) {
+          if (bx > startX && bx < endX) endX = Math.min(endX, bx - 2.5);
+        }
+        run.points = [
+          { x: startX, y: first.y },
+          ...run.points.filter((point) => point.x > startX && point.x < endX),
+          { x: endX, y: last.y },
+        ];
+      }
       g.lineJoin = "round";
-      // Butt caps: the band ends at the detected sound's end and
+      // Butt caps: the band ends at the written note's end and
       // does not round past it toward the next symbol.
       g.lineCap = "butt";
-      for (const run of traceRuns) {
+      for (const run of mergedRuns) {
         if (run.points.length < 2 || run.segments === 0) continue;
         // A run shorter than a quarter of a staff space is an
         // isolated fragment, not the continuous trace.
@@ -2357,6 +2475,13 @@ export function GrandStaff({
             : best;
         });
         const stemDown = farthest.stemDown;
+        // A chord column's beam may sit closer to its extreme
+        // head than a single note's, so the group's longest stem
+        // stays near 3.5 spaces in total (see the clamp below).
+        const beamMinExtension = (column: NoteColumn) =>
+          staffSpace * (column.notes.length > 1 ? 1.9 : 2.45);
+        const groupMinExtension = staffSpace *
+          (beamGroup.some((column) => column.notes.length > 1) ? 1.9 : 2.45);
         const firstColumn = beamGroup[0];
         const lastColumn = beamGroup[beamGroup.length - 1];
         if (!firstColumn || !lastColumn) continue;
@@ -2391,7 +2516,7 @@ export function GrandStaff({
               (stemXFor(head.x, stemDown, head.headRx) - firstStemX) /
               Math.max(1, lastStemX - firstStemX);
             const needed =
-              Math.max(...column.notes.map((p) => p.y)) + staffSpace * 2.45 - slant * t;
+              Math.max(...column.notes.map((p) => p.y)) + beamMinExtension(column) - slant * t;
             if (needed > beamY1) beamY1 = needed;
           }
         } else {
@@ -2403,7 +2528,7 @@ export function GrandStaff({
               (stemXFor(head.x, stemDown, head.headRx) - firstStemX) /
               Math.max(1, lastStemX - firstStemX);
             const needed =
-              Math.min(...column.notes.map((p) => p.y)) - staffSpace * 2.45 - slant * t;
+              Math.min(...column.notes.map((p) => p.y)) - beamMinExtension(column) - slant * t;
             if (needed < beamY1) beamY1 = needed;
           }
         }
@@ -2418,14 +2543,14 @@ export function GrandStaff({
           beamY1 = Math.min(beamY1, Math.min(...groupNotes.map((p) => p.y)) + staffSpace * 3.5);
           beamY1 = Math.max(
             beamY1,
-            Math.max(...groupNotes.map((p) => p.y)) + staffSpace * 2.45,
+            Math.max(...groupNotes.map((p) => p.y)) + groupMinExtension,
           );
         } else {
           beamY1 = Math.max(beamY1, stemLimitY(beamStaff, false));
           beamY1 = Math.max(beamY1, Math.max(...groupNotes.map((p) => p.y)) - staffSpace * 3.5);
           beamY1 = Math.min(
             beamY1,
-            Math.min(...groupNotes.map((p) => p.y)) - staffSpace * 2.45,
+            Math.min(...groupNotes.map((p) => p.y)) - groupMinExtension,
           );
         }
         for (const column of beamGroup) {
@@ -2456,19 +2581,26 @@ export function GrandStaff({
         const extremeY = stemDown
           ? Math.max(...column.notes.map((p) => p.y))
           : Math.min(...column.notes.map((p) => p.y));
-        // A chord's stem extension beyond its extreme head
-        // shortens as the chord spans more of the staff, so the
-        // whole stem never reads as a pole: a single note keeps
-        // the full 3.5 spaces, a wide chord about 2.6.
+        // A chord's stem is about 3.5 spaces in total, from its
+        // farthest head to the stem end: the extension beyond
+        // the extreme head shortens by the chord's own span, so
+        // a wide chord does not grow a pole. A single note keeps
+        // the full 3.5 spaces. The extension never drops below
+        // 1.75 spaces, so a flag still has room to hang.
         const chordSpanSpaces =
           (Math.max(...column.notes.map((p) => p.y)) -
             Math.min(...column.notes.map((p) => p.y))) /
           staffSpace;
+        const isChord = column.notes.length > 1;
         const extension =
-          staffSpace * Math.max(2.6, Math.min(3.5, 3.5 - chordSpanSpaces * 0.35));
+          staffSpace *
+          (isChord
+            ? Math.max(1.75, Math.min(3.5, 3.5 - chordSpanSpaces))
+            : 3.5);
+        const minExtension = staffSpace * (isChord ? 1.75 : 2.45);
         const end = stemDown
-          ? Math.min(extremeY + extension, Math.max(limit, extremeY + staffSpace * 2.45))
-          : Math.max(extremeY - extension, Math.min(limit, extremeY - staffSpace * 2.45));
+          ? Math.min(extremeY + extension, Math.max(limit, extremeY + minExtension))
+          : Math.max(extremeY - extension, Math.min(limit, extremeY - minExtension));
         const endY = Math.max(7, Math.min(height - 7, end));
         for (const p of column.notes) p.stemEndY = endY;
       }
@@ -2526,21 +2658,22 @@ export function GrandStaff({
           // beat width (or the padding after the previous barline),
           // so the extra clearance comes out of that room, not out
           // of the previous note.
-          const clearance = staffSpace * (p.stemDown ? 0.42 : 0.34);
+          const clearance = staffSpace * 0.38;
           g.fillStyle = colors.text;
           g.globalAlpha = 0.92;
           // Outline, not text: U+266D/U+266E/U+266F can fall back
           // to a different font whose baseline shifts the sign off
           // the note's line/space. The embedded outline's anchor
           // is the sign's landmark (sharp: center of the inner
-          // space; flat: center of the bulb's counter; natural:
-          // center of the opening), placed on p.y — the flat a
-          // hair above it, because its bulb's visual center sits
-          // slightly below the counter's center.
+          // space; flat: center of the bulb; natural: center of
+          // the opening), placed exactly on p.y, the note's line
+          // or space, for every kind. The clearance above is the
+          // same whatever the stem direction, so the rightmost
+          // column always sits a constant margin from the head.
           drawGlyph(
             glyph,
-            Math.min(p.headX, p.x) - headRx - halfWidth - clearance - p.accidentalColumn * staffSpace * 1.15,
-            kind === "flat" ? p.y - staffSpace * 0.07 : p.y,
+            Math.min(p.headX, p.x) - headRx - halfWidth - clearance - p.accidentalColumn * staffSpace * ACCIDENTAL_COLUMN_SPACES,
+            p.y,
             scaleX,
             scaleY,
             false,
@@ -2757,7 +2890,7 @@ export function GrandStaff({
       //    Horizontally they are condensed to 0.74 so the sign
       //    fits inside its beat's width without shrinking
       //    vertically away from the noteheads.
-      // The whole/half block is about 1.28 spaces wide and
+      // The whole/half block is about 1 space wide and
       // 0.55 spaces tall, the engraved size, identical for both. Their glyphs carry a piece of staff
       // line through them (for text use); on a real staff that
       // piece would double-draw the line and hold the block a
@@ -2788,12 +2921,12 @@ export function GrandStaff({
         treble: quantized.notes.some((note) => note.staff === "treble"),
         bass: quantized.notes.some((note) => note.staff === "bass"),
       };
-      // Block rests: 363 glyph units wide, 110 tall. 0.88 makes
-      // the block about 1.28 spaces wide; 1.25 makes it about
+      // Block rests: 363 glyph units wide, 110 tall. 0.69 makes
+      // the block about 1 space wide; 1.25 makes it about
       // 0.55 spaces tall.
-      const blockScaleX = glyphScale * 0.88;
+      const blockScaleX = glyphScale * 0.69;
       const blockScaleY = glyphScale * 1.25;
-      const blockHalfW = staffSpace * 0.64;
+      const blockHalfW = staffSpace * 0.5;
       const stripHalf = 12 * blockScaleY;
       // Quarter/eighth/sixteenth rests share the notehead's
       // vertical scale; only the width is condensed.
@@ -2977,13 +3110,11 @@ export function GrandStaff({
 
     if (compact && quantized?.beatsPerBar != null) {
       // Time-signature digits: the music font's own digit
-      // outlines, condensed and sized to sit inside each half
-      // of the staff (about 1.2 spaces tall, centered on the
-      // upper and lower halves with clear air inside the top,
-      // middle, and bottom lines in BOTH staves — the bass
-      // staff's lower digit stays above its bottom line), as
-      // engraved
-      // — not text digits sitting on the staff. A clear gap
+      // outlines, condensed and sized so one digit fills half
+      // the staff (2 spaces tall: the upper digit in the upper
+      // half, the lower digit in the lower half, in BOTH
+      // staves), as engraved — not text digits sitting on the
+      // staff. A clear gap
       // separates them from the clefs, and
       // the outlines are forced because the digits served beside
       // Noto Music sit on a different baseline (see drawGlyph).
@@ -3000,12 +3131,15 @@ export function GrandStaff({
           // rather than reading as ordinary text numerals.
           drawGlyph(
             glyph,
-            sigX + (i - (digits.length - 1) / 2) * staffSpace * 0.95,
+            sigX + (i - (digits.length - 1) / 2) * staffSpace * 1.05,
             centerY,
-            glyphScale * 0.38,
-            glyphScale * 0.42,
+            // Digit ink is about 735 units tall and 475 wide:
+            // 0.67 makes it 2 spaces tall (half the staff),
+            // 0.52 condenses it to about 1 space wide.
+            glyphScale * 0.52,
+            glyphScale * 0.67,
             false,
-            { forceOutline: true, strokeUnits: 14 },
+            { forceOutline: true, strokeUnits: 9 },
           );
         });
       };

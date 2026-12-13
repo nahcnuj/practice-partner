@@ -21,3 +21,23 @@ This artifact's data lives in `~/workspace/ts-spaces/<slug>/app.db`, managed by
 the app. If you are the main agent, follow your own Artifacts instructions for
 reading and changing a web artifact's records. Do not run sqlite or scripts
 against `~/workspace/ts-spaces/<slug>/app.db`.
+
+## Score component review rule
+
+Whenever the score component changes (`client/src/GrandStaff.tsx` or
+`client/src/glyphs.ts` — notation, spacing, glyphs, stems, rests,
+accidentals, time signature, or the pitch trace under the score), a
+professional-pianist reviewer must look at rendered screenshots of it
+before the change ships. This is a standing user instruction
+(2026-12-13): 「楽譜コンポーネントは常にピアノ奏者に見てもらうようにして」.
+
+- Show the reviewer at least the demo result screen (scrolled so the
+  final bar and final barline are visible) and a notation check that
+  covers chord accidentals, dotted values, flags, and whole/half
+  rests in one view.
+- Fix the reviewer's findings, re-render, and show the result again;
+  repeat until the reviewer accepts it as a readable score.
+- Do not ship a score-component change on the builder's own visual
+  check alone, and do not compromise on the demo: it is our own
+  material, so its sound and detection must be made to work, not
+  excused.
