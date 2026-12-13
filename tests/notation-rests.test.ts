@@ -1,10 +1,14 @@
-// Regression test for rests without a confirmed meter
-// (user report, 2026-12-13): the scale recording's result screen
-// drew no barlines — the meter was not estimated — yet the empty
-// bass staff was filled with half rests. A half rest means "half
-// the bar", so without an established bar it misleads; the silence
-// must be written as quarter rests, one per beat. Half and
-// whole-bar rests belong only to a confirmed meter.
+// Regression test for rests and the written meter
+// (user reports, 2026-12-13): the scale recording's result screen
+// first drew no barlines yet filled the empty bass staff with
+// half rests — a half rest means "half the bar", so without an
+// established bar it misleads, and the silence must be quarter
+// rests, one per beat. Then the meter reading itself was fixed
+// to judge relative to the performance (see meter.test.ts): a
+// low-confidence reading is now written with barlines, because a
+// score without them is unreadable and the caption, not missing
+// barlines, carries the uncertainty. Half and whole-bar rests
+// belong to a written meter, whatever its confidence.
 
 import { describe, expect, test } from "bun:test";
 import { quantizeNotes } from "../client/src/notation";
@@ -37,8 +41,8 @@ function scaleFeatures(
   };
 }
 
-describe("rests and the confirmed meter", () => {
-  test("no meter estimated: no half or whole rests, silence is quarter rests", () => {
+describe("rests and the written meter", () => {
+  test("no meter read: no half or whole rests, silence is quarter rests", () => {
     const overlay = quantizeNotes(scaleFeatures(null));
     expect(overlay).not.toBeNull();
     expect(overlay?.beatsPerBar).toBeNull();
@@ -53,17 +57,17 @@ describe("rests and the confirmed meter", () => {
     expect(bass.map((rest) => rest.beatPos)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
   });
 
-  test("meter below the confidence threshold counts as no meter", () => {
+  test("low-confidence meter is still written, barlines and all", () => {
     const overlay = quantizeNotes(
-      scaleFeatures({ beatsPerBar: 4, confidence: 0.4, phase: 0 }),
+      scaleFeatures({ beatsPerBar: 4, confidence: 0.44, phase: 0 }),
     );
-    expect(overlay?.beatsPerBar).toBeNull();
-    const rests = overlay?.rests ?? [];
-    expect(Math.max(...rests.map((rest) => rest.durBeats))).toBeLessThanOrEqual(1);
-    expect(rests.some((rest) => rest.wholeBar)).toBe(false);
+    expect(overlay?.beatsPerBar).toBe(4);
+    const bass = (overlay?.rests ?? []).filter((rest) => rest.staff === "bass");
+    expect(bass.map((rest) => rest.durBeats)).toEqual([4, 4]);
+    expect(bass.every((rest) => rest.wholeBar)).toBe(true);
   });
 
-  test("confirmed 4/4: the empty bass staff keeps its whole-bar rests", () => {
+  test("confident 4/4: the empty bass staff keeps its whole-bar rests", () => {
     const overlay = quantizeNotes(
       scaleFeatures({ beatsPerBar: 4, confidence: 0.9, phase: 0 }),
     );

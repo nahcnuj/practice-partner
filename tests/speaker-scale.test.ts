@@ -63,4 +63,17 @@ describe("speaker scale recording (2026-12-13)", () => {
     expect(features.tempoBpm ?? 0).toBeGreaterThan(78);
     expect(features.tempoBpm ?? 0).toBeLessThan(92);
   });
+
+  // The meter used to come back null: the accents are even and
+  // dragged by the resonating ミ4, so the best 4/4 fit scored
+  // 0.141 against a fixed 0.16 threshold and the score was drawn
+  // without barlines. Judged relative to this performance, with
+  // the ordinary four-grouping prior, it reads as 4/4 — at a
+  // confidence that admits the accents said little.
+  test("meter reads as 4/4 from the first note, at modest confidence", () => {
+    expect(features.meter?.beatsPerBar).toBe(4);
+    expect(features.meter?.phase).toBe(0);
+    expect(features.meter?.confidence).toBeGreaterThan(0.45);
+    expect(features.meter?.confidence).toBeLessThan(0.75);
+  });
 });

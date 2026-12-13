@@ -23,8 +23,12 @@ export interface FeatureSummary {
   // times), so the feedback screen can lay quantized noteheads over
   // the raw pitch bar. Estimates, like the contour words.
   notes: { midi: number; start: number; dur: number }[];
-  // Meter estimate from accent periodicity; null when the accents do
-  // not support one. The UI must not state a meter without it.
+  // Meter reading: accent periodicity judged relative to this
+  // performance, with a musical prior toward 4/4 when the accents
+  // are weak or even (see estimateMeter). Null only when there is
+  // no beat grid to read a meter from. Confidence says how much
+  // the accents themselves supported the reading; the UI hedges
+  // its wording by it instead of dropping the barlines.
   meter: { beatsPerBar: number; confidence: number; phase: number } | null;
 }
 
@@ -980,11 +984,40 @@ function pulseFromNotes(
 }
 
 /**
- * Meter from accent periodicity: onsets are placed on the estimated
- * beat grid and each candidate meter (2, 3, 4 beats per bar) is
- * scored by how much stronger the downbeat accents are than the
- * others. Equal accents (a sung scale, steady exercises) support no
- * meter, and this returns null rather than guessing one.
+ * Meter reading from accent periodicity, judged relative to this
+ * performance — never against a fixed accent contrast.
+ *
+ * Practice is unsteady by premise, and the microphone hears accent
+ * strength through pitch and speaker resonance as much as through
+ * the player's hands (in the 2026-12-13 scale recording, one
+ * resonating ミ4 peak was 2.5x the median and dragged the whole
+ * judgment). A fixed threshold on raw contrast therefore rejected
+ * a perfectly even, readable performance for being a few hundredths
+ * short. So instead:
+ *
+ * - Strengths are read in log space (loudness is a ratio) and
+ *   winsorized at the performance's own median ± 2.5 robust
+ *   standard deviations (MAD-based), so one resonating pitch
+ *   cannot speak for the whole bar.
+ * - Each candidate meter (2, 3, 4 beats per bar) is scored by the
+ *   correlation between accent strength and the accent profile
+ *   that meter implies (4/4: strong–weak–medium–weak) — an effect
+ *   size relative to this performance's own accent spread, so a
+ *   quiet, unsteady performance is judged by its own variation,
+ *   not by a steady one's.
+ * - Candidates are compared with each other, with a musical
+ *   prior added: an even sequence of notes is ordinarily heard
+ *   in four (a scale is grouped four at a time), and practice
+ *   usually starts on a downbeat. Weak or even accents therefore
+ *   lean to 4/4 from the first note, at low confidence, instead
+ *   of leaving the score without barlines; clear 2/4 or 3/4
+ *   accents easily outweigh the prior.
+ *
+ * Null is reserved for having nothing to read a meter from: no
+ * tempo, or fewer than nine onsets landing on the beat grid.
+ * Confidence reports how much the accents themselves supported
+ * the reading (prior-only readings sit near 0.44); callers hedge
+ * their wording by it rather than dropping the meter.
  */
 export function estimateMeter(
   onsetTimes: number[],
@@ -995,80 +1028,166 @@ export function estimateMeter(
   const beatSec = 60 / tempoBpm;
   const origin = onsetTimes[0];
   if (origin == null) return null;
-  const placed: { beat: number; strength: number }[] = [];
+  // One strength per beat: a chord is one accent, however many
+  // onsets the detector split it into.
+  const strengthByBeat = new Map<number, number>();
   for (let i = 0; i < onsetTimes.length; i++) {
     const t = onsetTimes[i];
     if (t == null) continue;
     const beatFloat = (t - origin) / beatSec;
     const beat = Math.round(beatFloat);
     if (Math.abs(beatFloat - beat) > 0.2) continue;
-    placed.push({ beat, strength: onsetPeaks[i] ?? 0.05 });
+    const strength = onsetPeaks[i] ?? 0.05;
+    const existing = strengthByBeat.get(beat);
+    if (existing == null || strength > existing) {
+      strengthByBeat.set(beat, strength);
+    }
   }
-  if (placed.length < 9) return null;
-  const scores: { beatsPerBar: number; score: number; phase: number }[] = [];
+  const placed = [...strengthByBeat.entries()]
+    .map(([beat, strength]) => ({ beat, strength }))
+    .sort((a, b) => a.beat - b.beat);
+  const firstBeat = placed[0]?.beat;
+  const lastBeat = placed[placed.length - 1]?.beat;
+  if (placed.length < 9 || firstBeat == null || lastBeat == null) return null;
+  if (lastBeat - firstBeat < 8) return null;
+
+  // Log strengths, winsorized against this performance's own
+  // median and MAD so a resonating pitch cannot dominate.
+  const logStrengths = placed.map((p) => Math.log(Math.max(p.strength, 1e-6)));
+  const center = median(logStrengths) ?? 0;
+  const mad = median(logStrengths.map((v) => Math.abs(v - center))) ?? 0;
+  // The floor keeps the cap meaningful when most accents are
+  // identical (MAD 0) but one spike stands out.
+  const cap = Math.max(2.5 * 1.4826 * mad, 0.35);
+  const accents = logStrengths.map((v) =>
+    Math.min(Math.max(v, center - cap), center + cap),
+  );
+  const accentMean = accents.reduce((sum, v) => sum + v, 0) / accents.length;
+  const accentSd = Math.sqrt(
+    accents.reduce((sum, v) => sum + (v - accentMean) ** 2, 0) / accents.length,
+  );
+
+  interface Candidate {
+    beatsPerBar: number;
+    phase: number;
+    /** Accent-profile correlation, -1..1. */
+    effect: number;
+    /** Effect plus the musical prior; what candidates compete on. */
+    adjusted: number;
+  }
+  // Prior in effect-size units: 4/4 is the ordinary grouping for
+  // an even sequence, 2/4 next; starting on the downbeat is the
+  // ordinary place to start. Clear accents (effect ~0.5+) swamp
+  // these; weak ones lean the way a listener would lean.
+  const meterPrior: Record<number, number> = { 2: 0.03, 3: 0, 4: 0.1 };
+  // The accent profile each meter implies, in relative levels.
+  // 4/4's medium beat 3 is what separates it from 2/4, whose
+  // profile the same playing also fits at half the bar length.
+  const accentProfile: Record<number, number[]> = {
+    2: [1, 0],
+    3: [2, 0, 0],
+    4: [3, 1, 2, 1],
+  };
+  const candidates: Candidate[] = [];
   for (const beatsPerBar of [2, 3, 4]) {
+    const profile = accentProfile[beatsPerBar] ?? [];
+    let best: Candidate | null = null;
     // Try every phase: the first onset need not be a downbeat.
-    let bestForMeter = -1;
-    let bestPhase = 0;
     for (let phase = 0; phase < beatsPerBar; phase++) {
-      const down = placed.filter((p) => ((p.beat + phase) % beatsPerBar) === 0);
-      const other = placed.filter((p) => ((p.beat + phase) % beatsPerBar) !== 0);
-      if (down.length < 3 || other.length < 5) continue;
-      const mean = (xs: { strength: number }[]) =>
-        xs.reduce((sum, x) => sum + x.strength, 0) / xs.length;
-      const downMean = mean(down);
-      const otherMean = mean(other);
-      if (downMean + otherMean <= 0) continue;
-      const score = (downMean - otherMean) / (downMean + otherMean);
-      if (score > bestForMeter) {
-        bestForMeter = score;
-        bestPhase = phase;
+      let downCount = 0;
+      const expected: number[] = [];
+      for (let i = 0; i < placed.length; i++) {
+        const beat = placed[i]?.beat ?? 0;
+        const inBar = (beat + phase) % beatsPerBar;
+        if (inBar === 0) downCount += 1;
+        expected.push(profile[inBar] ?? 0);
+      }
+      if (downCount < 3 || placed.length - downCount < 5) continue;
+      const expectedMean =
+        expected.reduce((sum, v) => sum + v, 0) / expected.length;
+      let covariance = 0;
+      let expectedVariance = 0;
+      for (let i = 0; i < placed.length; i++) {
+        const expectedDeviation = (expected[i] ?? 0) - expectedMean;
+        covariance += expectedDeviation * ((accents[i] ?? 0) - accentMean);
+        expectedVariance += expectedDeviation ** 2;
+      }
+      // The epsilon guard matters: perfectly even accents leave
+      // only floating-point noise in the spread, and dividing by
+      // it would invent a correlation out of rounding.
+      const effect =
+        accentSd > 1e-9 && expectedVariance > 0
+          ? covariance /
+            Math.sqrt(expectedVariance * placed.length * accentSd ** 2)
+          : 0;
+      const adjusted =
+        effect + (meterPrior[beatsPerBar] ?? 0) + (phase === 0 ? 0.03 : 0);
+      if (!best || adjusted > best.adjusted) {
+        best = { beatsPerBar, phase, effect, adjusted };
       }
     }
-    if (bestForMeter >= 0) scores.push({ beatsPerBar, score: bestForMeter, phase: bestPhase });
+    if (best) candidates.push(best);
   }
-  scores.sort((a, b) => b.score - a.score);
-  const best = scores[0];
-  const second = scores[1];
-  if (!best || best.score < 0.16) return null;
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => b.adjusted - a.adjusted);
+  let chosen = candidates[0];
+  if (!chosen) return null;
+
   // A 4/4 accent pattern (strong–weak–medium–weak) also fits 2/4
-  // with the medium beat as a downbeat, and the score formula
-  // nearly ties the two, so a margin rule rejects clear 4/4.
-  // What actually separates them is the hierarchy inside the bar:
-  // if the 4-beat downbeats stand well above the beat-3 accents
-  // at the aligned phase, it is four, not two.
-  const four = scores.find((entry) => entry.beatsPerBar === 4);
-  const two = scores.find((entry) => entry.beatsPerBar === 2);
+  // with the medium beat as a downbeat. What separates them is
+  // the hierarchy inside the bar: if the 4-beat downbeats stand
+  // well above the beat-3 accents at the aligned phase (a ratio
+  // within this performance), it is four, not two — even when
+  // the 2/4 correlation edges out the 4/4 one.
+  const four = candidates.find((entry) => entry.beatsPerBar === 4);
+  const two = candidates.find((entry) => entry.beatsPerBar === 2);
   if (
     four &&
     two &&
-    four.score >= 0.16 &&
-    two.score >= 0.16 &&
+    four.effect > 0 &&
     four.phase % 2 === two.phase &&
-    (best === four || best === two)
+    (chosen === four || chosen === two)
   ) {
-    const mean = (xs: { strength: number }[]) =>
-      xs.reduce((sum, x) => sum + x.strength, 0) / Math.max(1, xs.length);
-    const downbeats = placed.filter((p) => ((p.beat + four.phase) % 4) === 0);
-    const beatThrees = placed.filter((p) => ((p.beat + four.phase) % 4) === 2);
+    let downSum = 0;
+    let downCount = 0;
+    let beatThreeSum = 0;
+    let beatThreeCount = 0;
+    for (let i = 0; i < placed.length; i++) {
+      const beat = placed[i]?.beat ?? 0;
+      const accent = accents[i] ?? 0;
+      const inBar = (beat + four.phase) % 4;
+      if (inBar === 0) {
+        downSum += accent;
+        downCount += 1;
+      } else if (inBar === 2) {
+        beatThreeSum += accent;
+        beatThreeCount += 1;
+      }
+    }
     if (
-      downbeats.length >= 3 &&
-      beatThrees.length >= 3 &&
-      mean(downbeats) > mean(beatThrees) * 1.25
+      downCount >= 3 &&
+      beatThreeCount >= 3 &&
+      Math.exp(downSum / downCount - beatThreeSum / beatThreeCount) >= 1.25
     ) {
-      return {
-        beatsPerBar: 4,
-        confidence: Math.min(0.92, 0.55 + four.score),
-        phase: four.phase,
-      };
+      chosen = four;
     }
   }
-  if (second && best.score - second.score < 0.05) return null;
-  return {
-    beatsPerBar: best.beatsPerBar,
-    confidence: Math.min(0.92, 0.55 + best.score),
-    phase: best.phase,
-  };
+
+  const runnerUp = Math.max(
+    ...candidates
+      .filter((entry) => entry !== chosen)
+      .map((entry) => entry.adjusted),
+    -Infinity,
+  );
+  const margin = Number.isFinite(runnerUp) ? chosen.adjusted - runnerUp : 0;
+  const confidence = Math.min(
+    0.92,
+    Math.max(
+      0.42,
+      0.42 + 0.65 * Math.max(0, chosen.effect) + 0.25 * Math.max(0, margin),
+    ),
+  );
+  return { beatsPerBar: chosen.beatsPerBar, confidence, phase: chosen.phase };
 }
 
 export class ListeningEngine {
@@ -2441,10 +2560,9 @@ interface DemoNote {
 // a left-hand bass note and a melody accent on each downbeat, a
 // lighter secondary accent on beat 3, and beats 2 and 4 played
 // weakly, all shaped into phrases rather than stamped out at four
-// fixed levels. Even accents support no meter estimate (see
-// estimateMeter), so without this the feedback score could never
-// show the time signature and barlines it draws for a real
-// performance with a clear strong beat. The thinking pause between
+// fixed levels. Even accents would only lean on the 4/4 prior at
+// low confidence (see estimateMeter); with real accents the demo
+// reads as the clear 4/4 it is played in. The thinking pause between
 // phrases also lands on a downbeat, so the second phrase keeps the
 // same bar phase.
 const DEMO_BEAT_SEC = 0.53; // ≈ BPM 113

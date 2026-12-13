@@ -686,8 +686,9 @@ export function App() {
   );
 
   // Feedback only: quantized noteheads over the raw bar, on the
-  // estimated beat grid. Wording keeps it an estimate, and the meter
-  // is only named when the accent pattern supported one.
+  // estimated beat grid. Wording keeps it an estimate; a meter
+  // reading with weak accent support is named as the ordinary
+  // grouping it leans on, not as a finding.
   const quantized = useMemo(
     () => (phase === "feedback" && result ? quantizeNotes(result.features) : null),
     [phase, result],
@@ -697,8 +698,10 @@ export function App() {
       ? quantized && result.features.tempoBpm != null
         ? `楽譜は推定テンポ BPM ${Math.round(result.features.tempoBpm)} の拍に合わせて書いた目安だよ。${
             quantized.beatsPerBar != null
-              ? `拍子記号と小節線は ${quantized.beatsPerBar}/4 拍子の推定。`
-              : "拍子ははっきり推定できなかったので、小節線は書いていないよ。"
+              ? result.features.meter && result.features.meter.confidence >= 0.6
+                ? `拍子記号と小節線は ${quantized.beatsPerBar}/4 拍子の推定。`
+                : `拍子の手がかりは弱かったので、よくある ${quantized.beatsPerBar}/4 として区切って書いた目安だよ。`
+              : "拍子を読み取れなかったので、小節線は書いていないよ。"
           }音がない側の譜表にも休符を書いてあるよ。薄い色の線は検出した音の高さそのままだよ。横にスクロールして全体を辿れるよ。`
         : "テンポを推定できなかったので、音符の重ね表示はしていないよ。横にスクロールして全体を辿れるよ。"
       : null;
