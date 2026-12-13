@@ -984,7 +984,7 @@ export function App() {
                         >
                           {phase === "listening" ? (
                             <>
-                              <span className="font-voice whitespace-nowrap text-[clamp(24px,3.6dvh,30px)]">
+                              <span className="font-voice whitespace-nowrap text-[clamp(18px,3dvh,30px)]">
                                 ここまで
                               </span>
                               <span className="text-sm tabular-nums opacity-80">
