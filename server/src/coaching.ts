@@ -18,7 +18,11 @@
 //   3. how that compares with the previous session of the same
 //      piece, when there is one,
 //   4. at most one musical observation in words — never a list of
-//      note names as the substance of the comment.
+//      note names as the substance of the comment,
+//   5. places named by measure number from the notation (see
+//      measures.ts): 「後半で高いほうへ上がっていくところ」
+//      without a bar number is not a place the player can find,
+//      and the score they are shown now prints the same numbers.
 //
 // And it does not stop at 「通しで弾けたね」: playing through once is
 // playing, not yet practicing. The next step turns the run into
@@ -26,6 +30,8 @@
 // one hand at a time, slow the tempo — chosen from what this
 // performance actually showed. No scores, and gaps or stops are
 // ordinary practice, never something to point at repeatedly.
+
+import { barTopsLine, type MeasureSummary } from "./measures";
 
 export type PracticeMode = "piano" | "band" | "voice" | "other";
 
@@ -39,6 +45,13 @@ export interface CoachingFeatures {
   dynamicsCv: number | null;
   pitchContour: string | null;
   meter: { beatsPerBar: number; confidence: number; phase: number } | null;
+  /**
+   * Measure landmarks counted from the same notes/tempo/meter the
+   * score is written from (measures.ts), so a place can be named
+   * 「第○小節」. Null/absent when no meter could be read — then
+   * no measure number may be invented.
+   */
+  measures?: MeasureSummary | null;
 }
 
 export interface PreviousPractice {
@@ -160,6 +173,7 @@ export function describeForCoach(
   memo: string | null,
   f: CoachingFeatures,
   previous: PreviousPractice | null,
+  midPractice = false,
 ): string {
   const shape = interpretPracticeShape(f);
   const lines: (string | null)[] = [
@@ -212,6 +226,20 @@ export function describeForCoach(
         : `拍子の捉え方: アクセントの手がかりは弱く、よくある${f.meter.beatsPerBar}/4として区切って捉えた目安（確信度は低め）。拍子を断定せず、触れるなら「${f.meter.beatsPerBar}つずつのまとまり」のように軽く触れる程度にすること`,
     );
   }
+  if (f.measures) {
+    // The notation's own counting, handed to the words: a place
+    // is named by its bar number, the same number printed over
+    // that bar in the score the player sees. Mid-practice the
+    // counting starts at the segment, so it is labelled relative
+    // rather than passed off as the piece's bar numbers.
+    lines.push(
+      midPractice
+        ? `記譜の小節（この区切りの冒頭を第1小節とした相対の数え方で、曲全体の小節番号とはずれることがある。場所に触れるなら「この区切りでは第○小節あたり」と言うこと）: ${f.measures.text}`
+        : `記譜の小節（結果画面の楽譜に印刷される小節番号と同じ数え方。場所に触れるなら必ず「第○小節」と番号で言うこと。「後半の上がっていくところ」のような番号のない場所の言い方をしないこと）: ${f.measures.text}`,
+    );
+    const tops = barTopsLine(f.measures);
+    if (tops) lines.push(tops);
+  }
   if (f.intervalCv != null) {
     lines.push(
       `音の間隔のばらつき: ${f.intervalCv < 0.25 ? "小さい（安定している）" : f.intervalCv < 0.5 ? "中くらい" : "大きい（揺れがある）"}`,
@@ -244,16 +272,17 @@ export function buildCoachPrompt(
     : `- 曲名は入力されていないので、名前を推測して呼ばないこと。`;
   return `あなたは音楽練習に付き合う、隣で聴いている練習相手です。演奏そのものではなく、端末が音から読み取った要約だけが渡されます。
 
-${describeForCoach(mode, memo, f, previous)}${voiceNote}${midNote}
+${describeForCoach(mode, memo, f, previous, midPractice)}${voiceNote}${midNote}
 
 この要約をもとに、演奏を聴いたうえでの声かけを日本語で作ってください。
 ${titleNote}
 - 声かけの中心は「練習の形」です。通しで弾いたなら通しで弾いたこと、短い部分を繰り返したならその区切り方、短い確認なら確認だったことを、長さから読み取った通りに言葉にすること。前回の同じ曲と形が変わっていれば、その変化にも触れること。
 - 音名の羅列を感想にしないこと。ド・レ・ミなどの音名を並べたり、参考の音の並びを引用したりしない。音の流れに触れるのは、音楽的な言葉（旋律が上がっていく、両手が重なる、低音が支える、など）で一言だけ、必要なときだけ。
+- 場所に触れるなら、記譜の小節番号で言うこと（例:「高いほうへ上がる山は第38小節あたりにあったね」）。「後半で上がっていくところ」「山の手前」のような、番号のない曖昧な場所の言い方だけで済ませないこと。小節番号の材料がないときは、番号を推測して作らないこと。
 - 点数・採点・順位は付けない。正確さの判定もしない。間違えた箇所や楽譜との一致も断定しない。速さのことは「脈拍」ではなく「テンポ」と言う。
 - 練習では、区切って止まることや間が空くことは普通です（確認したり考えたりするため）。間や停止を指摘したり、問題として扱ったりしないこと。「間が空いた」「止まった」「つまずき」のような言い方はしない。次の一手も、間をなくすことを前提にしない。
 - heard: 聴いた感じを${midPractice ? "1〜2" : "2〜3"}文で。曲名と練習の形から入り、前回の同じ曲との変化があれば触れる。具体的な数字は1つまで。励ましは大げさにせず、実際に聴こえた形に触れる。
-- nextStep: 「通しで弾けたね」の確認で終わらせないこと。通して弾いただけでは、まだ練習にはなっていない。ただ弾いた状態から練習に変える具体的な方法を1つ、今回の演奏から読み取れる形で提案すること。例えば、通しで弾けたなら「引っかかったと感じた数小節だけ取り出して、テンポを落として繰り返し、前後をつなげてからもう一度通す」、両手で弾いたなら「その部分を片手ずつ確かめてから両手に戻す」、短い部分の繰り返しだったなら「前後を少し広げてつなげる」、短い確認だったなら「冒頭から少し先まで通してみる」。1〜2文。「次は〜してみようか」のような誘う言い方で、どこを・どう・何回くらいかが分かる具体さにすること。
+- nextStep: 「通しで弾けたね」の確認で終わらせないこと。通して弾いただけでは、まだ練習にはなっていない。ただ弾いた状態から練習に変える具体的な方法を1つ、今回の演奏から読み取れる形で提案すること。例えば、通しで弾けたなら、山の小節が分かっているときは「第36小節あたりから戻って、第38小節の山の前後だけ取り出して、片手ずつ確かめてから両手でゆっくり繰り返し、前後をつなげてからもう一度通す」のように小節番号で範囲を示し、分からないときは「引っかかったと感じた数小節だけ取り出して、テンポを落として繰り返し、前後をつなげてからもう一度通す」、両手で弾いたなら「その部分を片手ずつ確かめてから両手に戻す」、短い部分の繰り返しだったなら「前後を少し広げてつなげる」、短い確認だったなら「冒頭から少し先まで通してみる」。1〜2文。「次は〜してみようか」のような誘う言い方で、どこを・どう・何回くらいかが分かる具体さにすること。
 - closing: ${midPractice ? "弾き続けながら受け取れる、短い相づち一言。「聴いてるよ」のような安心感があってよい。" : "練習を続ける気が起きにくい人にも届く、短い一言。5分で終えてもいい、という軽さがあってよい。"}
 - 言葉遣いは親しい相手への自然な日本語。敬語に寄せすぎない。`;
 }
@@ -315,8 +344,21 @@ export function fallbackFeedback(
     }
   }
 
+  // A place is named by its measure number, counted from the
+  // notation (measures.ts) — 「後半で高いほうへ上がっていく
+  // ところ」 alone left the player asking 「何小節目？」.
+  // Mid-practice numbers are segment-relative, so the fallback
+  // does not name a bar there rather than risk a wrong one.
+  const latePeakBar =
+    !midPractice && f.measures && f.measures.totalBars >= 8
+      ? f.measures.latePeakBar
+      : null;
   const observation = musicalObservation(f.pitchContour, mode);
-  if (observation && heardParts.length < 3) {
+  if (latePeakBar != null && shape.kind === "through") {
+    heardParts.push(
+      `高いほうへ上がる山は第${latePeakBar}小節あたりにあって、全${f.measures?.totalBars}小節の記譜で辿れるよ。`,
+    );
+  } else if (observation && heardParts.length < 3) {
     heardParts.push(`${observation}。`);
   }
 
@@ -333,11 +375,22 @@ export function fallbackFeedback(
         "次は同じ音を母音を変えて（あ・え・い・お・う）一度ずつ伸ばしてみようか。息を細く長く、喉は楽なまま。";
     }
   } else if (shape.kind === "through") {
-    // The run is done; now make it practice. Which lever depends on
-    // what this performance showed: an unsteady pulse asks for a
-    // slower tempo on a short span, a thin low register for a
-    // left-hand check, otherwise the spot that caught.
-    if (f.intervalCv != null && f.intervalCv >= 0.5) {
+    // The run is done; now make it practice. When the notation
+    // counted a mountain in the latter half, the span to take out
+    // is named by bar number — from two bars before it, the way
+    // this player naturally goes back and replays into a spot —
+    // instead of 「引っかかった数小節」 with no address. Without
+    // a counted mountain, which lever depends on what this
+    // performance showed: an unsteady pulse asks for a slower
+    // tempo on a short span, a thin low register for a left-hand
+    // check, otherwise the spot that caught.
+    if (latePeakBar != null) {
+      const fromBar = Math.max(1, latePeakBar - 2);
+      nextStep =
+        mode === "piano"
+          ? `次は第${fromBar}小節あたりから戻って、第${latePeakBar}小節で高いほうへ上がるところの前後だけ取り出して、片手ずつ1回ずつ確かめてから両手でゆっくり3回。そのあと第${fromBar}小節から前後をつなげて、もう一度通してみようか。`
+          : `次は第${fromBar}小節あたりから戻って、第${latePeakBar}小節で高いほうへ上がるところの前後だけ取り出して、テンポを落としてゆっくり3回繰り返し、前後をつなげてからもう一度通してみようか。`;
+    } else if (f.intervalCv != null && f.intervalCv >= 0.5) {
       nextStep =
         "次は通しの中でテンポが揺れたと感じた数小節だけ取り出して、拍を声に出しながら（1・2・3・4）ゆっくり3回繰り返し、前後をつなげてからもう一度通してみようか。";
     } else if (mode === "piano" && f.lowRatio < 0.12) {
@@ -345,7 +398,7 @@ export function fallbackFeedback(
         "次は通しの中で左手が薄く感じた部分だけ取り出して、左手だけで2回確かめてから両手に戻し、その前後をつなげてみようか。";
     } else if (mode === "piano") {
       nextStep =
-        "次は通しの中で一番引っかかったと感じた数小節だけ取り出して、片手ずつ1回ずつ確かめてから両手でゆっくり3回、前後をつなげてからもう一度通してみようか。";
+        "次は通しの中で一番引っかかったと感じた数小節だけ取り出して、片手ずつ1回ずつ確かめてから両手でゆっくり3回。そのあと引っかかった場所の少し手前から戻って弾き直して、前後をつなげてからもう一度通してみようか。";
     } else {
       nextStep =
         "次は通しの中で一番引っかかったと感じた数小節だけ取り出して、テンポを落として3回繰り返し、前後をつなげてからもう一度通してみようか。";

@@ -22,6 +22,15 @@ the app. If you are the main agent, follow your own Artifacts instructions for
 reading and changing a web artifact's records. Do not run sqlite or scripts
 against `~/workspace/ts-spaces/<slug>/app.db`.
 
+## GitHub push policy
+
+The app source is mirrored to github.com/mahcmuj/practice-partner
+(source files only; never screenshots or practice records). Standing
+user instruction (2026-12-13): a change that does not resolve an
+issue needs no pull request — push it straight to `main`. Use a PR
+when the change resolves an issue (so review happens there), and
+merge only with the user's permission.
+
 ## Score component review rule
 
 Whenever the score component changes (`client/src/GrandStaff.tsx`, `client/src/notation.ts`, or

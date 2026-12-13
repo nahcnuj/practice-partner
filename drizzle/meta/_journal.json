@@ -36,6 +36,13 @@
       "when": 1797134697278,
       "tag": "0005_debug_recordings",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1797146511711,
+      "tag": "0006_add_measure_summary",
+      "breakpoints": true
     }
   ]
 }

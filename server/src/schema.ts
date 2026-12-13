@@ -20,6 +20,12 @@ export const sessions = sqliteTable("sessions", {
   // Pitch contour in words (approximate note names and their movement),
   // the center of the verbalization; null for sessions before it existed.
   pitchContour: text("pitch_contour"),
+  // Measure landmarks in words (全○小節、山は第○小節あたり),
+  // counted from the notation at finish time (measures.ts) so the
+  // records tab and the chat handoff can name a place by bar
+  // number long after the notes themselves are gone. Null for
+  // sessions before it existed, or when no meter could be read.
+  measureSummary: text("measure_summary"),
   intervalCv: real("interval_cv"),
   heard: text("heard").notNull(),
   nextStep: text("next_step").notNull(),
