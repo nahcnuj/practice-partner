@@ -854,6 +854,41 @@ export function detectPolyphonicNotes(
 }
 
 /**
+ * Pulse points from detected note starts, clustered so a chord is
+ * one point. Energy onsets alone miss soft weak-beat notes under
+ * the previous note's ring (a clear 4/4 demo once read as BPM 74
+ * because only the accented beats registered as onsets), while the
+ * note detector hears those notes fine. Tempo and meter therefore
+ * read the note starts when there are enough of them, with the
+ * loudness just after each start as its accent strength.
+ */
+function pulseFromNotes(
+  notes: NoteEvent[],
+  history: LiveState["history"],
+): { times: number[]; peaks: number[] } {
+  const historyStart = history[0]?.t;
+  const starts = notes
+    .map((note) => note.start)
+    .filter((start) => historyStart == null || start >= historyStart - 0.1)
+    .sort((a, b) => a - b);
+  const times: number[] = [];
+  for (const start of starts) {
+    const last = times[times.length - 1];
+    if (last == null || start - last > 0.09) times.push(start);
+  }
+  const peaks = times.map((start) => {
+    let peak = 0;
+    for (const sample of history) {
+      if (sample.t < start - 0.02) continue;
+      if (sample.t > start + 0.12) break;
+      peak = Math.max(peak, sample.rms);
+    }
+    return peak > 0 ? peak : 0.05;
+  });
+  return { times, peaks };
+}
+
+/**
  * Meter from accent periodicity: onsets are placed on the estimated
  * beat grid and each candidate meter (2, 3, 4 beats per bar) is
  * scored by how much stronger the downbeat accents are than the
@@ -1071,8 +1106,12 @@ export class ListeningEngine {
     const med = median(intervals);
     const trimmed = med != null ? intervals.filter((g) => g <= med * 2) : intervals;
     const bandTotal = this.bandLow + this.bandMid + this.bandHigh;
-    const tempoBpm = tempoFromOnsets(this.onsetTimes);
     const noteEvents = this.noteEventsBetween(first ?? 0, now);
+    const pulse = pulseFromNotes(noteEvents, this.history);
+    const usePulse = pulse.times.length >= 9;
+    const tempoBpm =
+      (usePulse ? tempoFromOnsets(pulse.times) : null) ??
+      tempoFromOnsets(this.onsetTimes);
 
     return {
       durationSec: Math.min(durationSec, 60 * 60 * 3),
@@ -1084,11 +1123,13 @@ export class ListeningEngine {
       highRatio: bandTotal > 0 ? this.bandHigh / bandTotal : 0,
       tempoBpm,
       intervalCv: coefficientOfVariation(trimmed),
-      dynamicsCv: coefficientOfVariation(this.onsetPeaks),
+      dynamicsCv: coefficientOfVariation(usePulse ? pulse.peaks : this.onsetPeaks),
       firstSoundDelaySec: Math.min(first ?? 0, 60 * 60),
       pitchContour: describeContour(noteEvents),
       notes: noteEvents.slice(-160).map((n) => ({ midi: n.midi, start: n.start, dur: n.dur })),
-      meter: estimateMeter(this.onsetTimes, this.onsetPeaks, tempoBpm),
+      meter: usePulse
+        ? estimateMeter(pulse.times, pulse.peaks, tempoBpm)
+        : estimateMeter(this.onsetTimes, this.onsetPeaks, tempoBpm),
     };
   }
 
@@ -1144,7 +1185,11 @@ export class ListeningEngine {
     const firstSoundDelaySec = Math.max(0, first - this.segmentStartAt);
     const noteEvents = this.noteEventsBetween(this.segmentStartAt, this.now());
     const pitchContour = describeContour(noteEvents);
-    const tempoBpm = tempoFromOnsets(segOnsets);
+    const pulse = pulseFromNotes(noteEvents, this.history);
+    const usePulse = pulse.times.length >= 9;
+    const tempoBpm =
+      (usePulse ? tempoFromOnsets(pulse.times) : null) ??
+      tempoFromOnsets(segOnsets);
 
     // Advance the segment boundary; listening itself never pauses.
     this.segmentStartAt = this.now();
@@ -1163,11 +1208,13 @@ export class ListeningEngine {
       highRatio: bandTotal > 0 ? high / bandTotal : 0,
       tempoBpm,
       intervalCv: coefficientOfVariation(trimmed),
-      dynamicsCv: coefficientOfVariation(peaks),
+      dynamicsCv: coefficientOfVariation(usePulse ? pulse.peaks : peaks),
       firstSoundDelaySec: Math.min(firstSoundDelaySec, 60 * 60),
       pitchContour,
       notes: noteEvents.slice(-160).map((n) => ({ midi: n.midi, start: n.start, dur: n.dur })),
-      meter: estimateMeter(segOnsets, peaks, tempoBpm),
+      meter: usePulse
+        ? estimateMeter(pulse.times, pulse.peaks, tempoBpm)
+        : estimateMeter(segOnsets, peaks, tempoBpm),
     };
   }
 
@@ -1907,120 +1954,374 @@ export class ListeningEngine {
 
 interface DemoNote {
   midi: number;
-  at: number; // seconds
-  dur: number;
-  gain: number;
+  beat: number;
+  // How long the key (and, for the bass, a touch of pedal) keeps the
+  // damper off the string, in beats. The string keeps decaying
+  // after that; the damper only ends the ring.
+  holdBeats: number;
+  // Musical velocity, 0..1: it drives loudness, brightness, attack
+  // speed, and hammer noise together, the way a real key does.
+  velocity: number;
+  hand: "left" | "right";
+  // Expressive timing offset in milliseconds. A pianist does not
+  // land both hands on the sample grid: the bass speaks a hair
+  // early, the melody floats a few milliseconds behind it, and
+  // phrase peaks lean in. The offsets stay far inside the beat, so
+  // the performance still reads as the meter it is played in.
+  timingMs: number;
 }
 
 // The demo is played in 4/4 with the accents a pianist would give it:
 // a left-hand bass note and a melody accent on each downbeat, a
 // lighter secondary accent on beat 3, and beats 2 and 4 played
-// weakly. Even accents support no meter estimate (see estimateMeter),
-// so without this the feedback score could never show the time
-// signature and barlines it draws for a real performance with a
-// clear strong beat. The thinking pause between phrases also lands
-// on a downbeat, so the second phrase keeps the same bar phase.
+// weakly, all shaped into phrases rather than stamped out at four
+// fixed levels. Even accents support no meter estimate (see
+// estimateMeter), so without this the feedback score could never
+// show the time signature and barlines it draws for a real
+// performance with a clear strong beat. The thinking pause between
+// phrases also lands on a downbeat, so the second phrase keeps the
+// same bar phase.
 const DEMO_BEAT_SEC = 0.53; // ≈ BPM 113
 const DEMO_START_SEC = 0.2;
-// Melody gain by position in the bar: strong, weak, medium, weak.
-const DEMO_MELODY_GAIN = [0.62, 0.34, 0.38, 0.34];
 
-function demoMelody(midi: number, beat: number, dur = 1.05): DemoNote {
-  return {
-    midi,
-    at: DEMO_START_SEC + beat * DEMO_BEAT_SEC,
-    dur,
-    gain: DEMO_MELODY_GAIN[beat % 4] ?? 0.38,
-  };
+function demoMelody(
+  midi: number,
+  beat: number,
+  velocity: number,
+  holdBeats = 1.08,
+  timingMs = 3,
+): DemoNote {
+  return { midi, beat, holdBeats, velocity, hand: "right", timingMs };
 }
 
-function demoBass(midi: number, beat: number, dur = 0.95): DemoNote {
-  // Short ring: the bass marks the downbeat, then gets out of the
-  // melody's way instead of blurring its pitch for the whole bar.
-  return { midi, at: DEMO_START_SEC + beat * DEMO_BEAT_SEC, dur, gain: 0.44 };
+function demoBass(
+  midi: number,
+  beat: number,
+  velocity: number,
+  holdBeats = 1.18,
+  timingMs = -4,
+): DemoNote {
+  // The bass marks the downbeat and is damped after about a beat,
+  // with the pedal letting a little ring bloom into the bar
+  // instead of blurring the melody for its whole length.
+  return { midi, beat, holdBeats, velocity, hand: "left", timingMs };
 }
 
 export const DEMO_NOTES: DemoNote[] = [
-  // First phrase: two bars, resolving onto the next downbeat.
-  demoBass(48, 0),
-  demoMelody(64, 0),
-  demoMelody(67, 1),
-  demoMelody(72, 2),
-  demoMelody(67, 3),
-  demoBass(45, 4),
-  demoMelody(69, 4),
-  demoMelody(67, 5),
-  demoMelody(64, 6),
-  demoMelody(62, 7),
-  { ...demoBass(48, 8, 1.1), gain: 0.42 },
-  { ...demoMelody(64, 8, 1.5), gain: 0.54 },
+  // First phrase: two bars rising to the high ド, resolving onto
+  // the next downbeat and ringing into the thinking pause.
+  demoBass(48, 0, 0.58),
+  demoMelody(64, 0, 0.78, 1.08, 5),
+  demoMelody(67, 1, 0.47, 1.04, 2),
+  demoMelody(72, 2, 0.72, 1.1, -2),
+  demoMelody(67, 3, 0.49, 1.04, 4),
+  demoBass(45, 4, 0.55),
+  demoMelody(69, 4, 0.75, 1.08, 6),
+  demoMelody(67, 5, 0.46, 1.03, 1),
+  demoMelody(64, 6, 0.52, 1.05, -1),
+  demoMelody(62, 7, 0.44, 1.02, 5),
+  demoBass(48, 8, 0.56, 2.4, -4),
+  demoMelody(64, 8, 0.72, 2.8, 7),
   // A thinking pause — long enough that the companion verbalizes
   // this first phrase while the demo keeps playing. The second
   // phrase starts on beat 20, a downbeat, keeping the bar phase.
-  demoBass(43, 20),
-  demoMelody(62, 20),
-  demoMelody(64, 21),
-  demoMelody(65, 22),
-  demoMelody(64, 23),
-  demoBass(48, 24),
-  demoMelody(62, 24),
-  demoMelody(60, 25),
-  demoMelody(62, 26),
+  demoBass(43, 20, 0.53),
+  demoMelody(62, 20, 0.69, 1.07, 5),
+  demoMelody(64, 21, 0.48, 1.04, 1),
+  demoMelody(65, 22, 0.6, 1.07, -2),
+  demoMelody(64, 23, 0.47, 1.03, 3),
+  demoBass(48, 24, 0.57),
+  demoMelody(62, 24, 0.71, 1.07, 5),
+  demoMelody(60, 25, 0.46, 1.03, 2),
+  demoMelody(62, 26, 0.55, 1.05, -1),
   // A breath on beat 27, then the final chord arpeggiated across
-  // the downbeat, the weak beat, and the secondary accent.
-  demoBass(48, 28, 1.8),
-  { ...demoMelody(64, 28, 2.6), gain: 0.54 },
-  { ...demoMelody(67, 29, 2.4), gain: 0.36 },
-  { ...demoMelody(72, 30, 2.6), gain: 0.46 },
+  // the downbeat, the weak beat, and the secondary accent, held
+  // with the pedal so the three strings ring together.
+  demoBass(48, 28, 0.58, 4.8, -5),
+  demoMelody(64, 28, 0.71, 4.4, 6),
+  demoMelody(67, 29, 0.48, 3.6, 3),
+  demoMelody(72, 30, 0.68, 4.0, -2),
 ];
 
-export const DEMO_DURATION_SEC = 18.3;
+export const DEMO_DURATION_SEC = 18.75;
 
+// Piano-like synthesis, in-house: each note is a bank of inharmonic
+// partials with velocity-dependent brightness, a two-stage decay
+// (the prompt sound, then the slower aftersound), a damper that
+// ends the ring when the key is released, a breath of hammer and
+// damper noise, slight stretch tuning, stereo placement by hand
+// and register, a soundboard resonance, and a small room. The old
+// demo — a triangle wave with two sine harmonics decaying in one
+// exponential — sounded like a test tone and rang through the next
+// note at full harmonic strength, which is part of why detection
+// had to fight it. A real string's upper partials die quickly and
+// its damper stops the ring; modelling that makes the demo both
+// sound like a piano and read like one.
 export function playDemo(ctx: AudioContext, destination: AudioNode): { stop: () => void } {
-  const master = ctx.createGain();
-  // Headroom for the accented downbeats, where bass and melody land
-  // together; clipping would flatten exactly the accent being played.
-  master.gain.value = 0.72;
-  master.connect(destination);
   const startAt = ctx.currentTime + 0.05;
-  const oscillators: OscillatorNode[] = [];
+  const sources: AudioScheduledSourceNode[] = [];
+  const nodes: AudioNode[] = [];
+
+  // Master chain: gentle soundboard body, then a dry path and a
+  // small-room reverb in parallel. Headroom for the accented
+  // downbeats, where bass and melody land together; clipping would
+  // flatten exactly the accent being played.
+  const master = ctx.createGain();
+  master.gain.value = 0.74;
+  nodes.push(master);
+  const body = ctx.createBiquadFilter();
+  body.type = "peaking";
+  body.frequency.value = 185;
+  body.Q.value = 0.7;
+  body.gain.value = 2.2;
+  const presence = ctx.createBiquadFilter();
+  presence.type = "peaking";
+  presence.frequency.value = 2600;
+  presence.Q.value = 0.6;
+  presence.gain.value = 1.1;
+  master.connect(body);
+  body.connect(presence);
+  nodes.push(body, presence);
+
+  const dry = ctx.createGain();
+  dry.gain.value = 0.94;
+  presence.connect(dry);
+  dry.connect(destination);
+  nodes.push(dry);
+
+  // Room impulse: a few early reflections, then a smooth
+  // exponential tail, decorrelated between the ears. Generated
+  // with a seeded generator so the room is the same every run.
+  const roomSec = 1.9;
+  const impulse = ctx.createBuffer(2, Math.ceil(ctx.sampleRate * roomSec), ctx.sampleRate);
+  let seed = 22222;
+  const random = () => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    return seed / 0x40000000 - 1;
+  };
+  for (let channel = 0; channel < 2; channel++) {
+    const data = impulse.getChannelData(channel);
+    for (let i = 0; i < data.length; i++) {
+      const t = i / ctx.sampleRate;
+      const tail = Math.exp(-t * 3.4) * (1 - Math.exp(-t * 90));
+      data[i] = random() * tail * 0.5;
+    }
+    // Early reflections off the floor and walls.
+    for (const [delayMs, level] of [
+      [11, 0.32],
+      [23, 0.24],
+      [41, 0.17],
+      [67, 0.11],
+    ] as const) {
+      const index = Math.floor(((delayMs + channel * 3) / 1000) * ctx.sampleRate);
+      if (index < data.length) data[index] = (data[index] ?? 0) + level * (channel === 0 ? 1 : 0.85);
+    }
+  }
+  const convolver = ctx.createConvolver();
+  convolver.buffer = impulse;
+  const wetDelay = ctx.createDelay(0.1);
+  wetDelay.delayTime.value = 0.016;
+  const wetHighpass = ctx.createBiquadFilter();
+  wetHighpass.type = "highpass";
+  wetHighpass.frequency.value = 170;
+  const wetLowpass = ctx.createBiquadFilter();
+  wetLowpass.type = "lowpass";
+  wetLowpass.frequency.value = 3400;
+  const wet = ctx.createGain();
+  // A small room, not a hall: enough air around the notes that
+  // they bloom, little enough that attacks and dampers stay clear
+  // to the ear and to the detector listening beside it.
+  wet.gain.value = 0.13;
+  presence.connect(wetDelay);
+  wetDelay.connect(wetHighpass);
+  wetHighpass.connect(wetLowpass);
+  wetLowpass.connect(convolver);
+  convolver.connect(wet);
+  wet.connect(destination);
+  nodes.push(convolver, wetDelay, wetHighpass, wetLowpass, wet);
+
+  // Shared noise for hammer and damper sounds.
+  const noiseBuffer = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * 0.12), ctx.sampleRate);
+  const noiseData = noiseBuffer.getChannelData(0);
+  for (let i = 0; i < noiseData.length; i++) noiseData[i] = random();
+  const playNoise = (
+    at: number,
+    durSec: number,
+    bandHz: number,
+    level: number,
+    output: AudioNode,
+  ) => {
+    const source = ctx.createBufferSource();
+    source.buffer = noiseBuffer;
+    const band = ctx.createBiquadFilter();
+    band.type = "bandpass";
+    band.frequency.value = bandHz;
+    band.Q.value = 0.65;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(level, at);
+    gain.gain.exponentialRampToValueAtTime(Math.max(0.0001, level * 0.02), at + durSec);
+    source.connect(band);
+    band.connect(gain);
+    gain.connect(output);
+    source.start(at);
+    source.stop(at + durSec + 0.02);
+    sources.push(source);
+    nodes.push(band, gain);
+  };
 
   for (const note of DEMO_NOTES) {
-    const freq = 440 * Math.pow(2, (note.midi - 69) / 12);
-    const t0 = startAt + note.at;
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0, t0);
-    gain.gain.linearRampToValueAtTime(note.gain, t0 + 0.012);
-    gain.gain.exponentialRampToValueAtTime(0.0008, t0 + note.dur);
-    gain.connect(master);
-    for (const [mult, amp, type] of [
-      [1, 1, "triangle"],
-      [2, 0.32, "sine"],
-      [3, 0.1, "sine"],
-    ] as const) {
+    const t0 =
+      startAt + DEMO_START_SEC + note.beat * DEMO_BEAT_SEC + note.timingMs / 1000;
+    const holdSec = note.holdBeats * DEMO_BEAT_SEC;
+    const damperAt = t0 + holdSec;
+    // Damper release: bass dampers are slower and softer than
+    // treble ones; the final pedal-held notes ring longest.
+    const releaseSec = note.hand === "left" ? 0.24 : 0.17;
+    const stopAt = damperAt + releaseSec + 0.05;
+
+    // Slight stretch tuning, as a tuned piano has: bass strings a
+    // few cents flat, treble a few cents sharp.
+    const cents = Math.max(-6, Math.min(5, (note.midi - 69) * 0.32));
+    const fundamental =
+      440 * Math.pow(2, (note.midi - 69) / 12) * Math.pow(2, cents / 1200);
+    // String inharmonicity: partials sit progressively sharp of
+    // the harmonic series, more so on the short, thick bass
+    // strings. Kept modest so the partials still read as one note.
+    const inharmonicity = Math.max(
+      0.00007,
+      Math.min(0.00055, 0.00016 * Math.pow(261.6 / fundamental, 1.15)),
+    );
+
+    const noteGain = ctx.createGain();
+    noteGain.gain.value = 1;
+    // Placement: left hand a little left, right hand a little
+    // right, widening slightly with register, as from the bench.
+    if (typeof ctx.createStereoPanner === "function") {
+      const pan = ctx.createStereoPanner();
+      const register = Math.max(-1, Math.min(1, (note.midi - 60) / 24));
+      pan.pan.value =
+        note.hand === "left" ? -0.16 + register * 0.05 : 0.1 + register * 0.08;
+      noteGain.connect(pan);
+      pan.connect(master);
+      nodes.push(pan);
+    } else {
+      noteGain.connect(master);
+    }
+    nodes.push(noteGain);
+
+    const velocity = note.velocity;
+    const fundamentalAmp = 0.58 * Math.pow(velocity, 1.35);
+    // Two-stage decay: a prompt sound that falls quickly, then
+    // the aftersound that carries the ring. Bass strings ring
+    // longer; a harder strike rings a little longer too.
+    const promptTau = (note.hand === "left" ? 0.24 : 0.17) * (0.85 + velocity * 0.3);
+    const afterTau = (note.hand === "left" ? 2.15 : 1.4) * (0.85 + velocity * 0.35);
+    const attackSec = 0.009 - velocity * 0.005;
+    const partialCount = Math.max(
+      6,
+      Math.min(13, Math.floor(8200 / fundamental)),
+    );
+    // Brightness: a harder strike excites the upper partials
+    // more; a soft one is mostly fundamental and octave.
+    const rolloff = 1.32 - velocity * 0.42;
+
+    for (let partial = 1; partial <= partialCount; partial++) {
+      const freq =
+        partial *
+        fundamental *
+        Math.sqrt(1 + inharmonicity * (partial * partial - 1));
+      if (freq > 10500) break;
+      const amp =
+        partial === 1
+          ? fundamentalAmp
+          : fundamentalAmp * Math.pow(partial, -rolloff) * (partial === 2 ? 1.12 : 1);
+      if (amp < 0.0012) continue;
       const osc = ctx.createOscillator();
-      osc.type = type;
-      osc.frequency.value = freq * mult;
-      const oscGain = ctx.createGain();
-      oscGain.gain.value = amp;
-      osc.connect(oscGain);
-      oscGain.connect(gain);
+      osc.type = "sine";
+      osc.frequency.value = freq;
+      // Strings are struck in phase, but the three strings of a
+      // unison chorus drift a cent or two apart; a whisper of
+      // detune on the upper partials keeps the tone from sounding
+      // synthesized without blurring the pitch.
+      osc.detune.value = partial === 1 ? 0 : ((partial * 37) % 5) - 2;
+      const gain = ctx.createGain();
+      // Upper partials decay faster than the fundamental — the
+      // reason a piano note mellows as it rings.
+      const fastTau = promptTau / (1 + (partial - 1) * 0.75);
+      const slowTau = afterTau / (1 + (partial - 1) * 0.38);
+      const levelAt = (t: number) =>
+        amp * (0.66 * Math.exp(-t / fastTau) + 0.34 * Math.exp(-t / slowTau));
+      gain.gain.setValueAtTime(0, t0);
+      gain.gain.linearRampToValueAtTime(
+        amp,
+        t0 + attackSec * (partial === 1 ? 1 : 0.7),
+      );
+      // Follow the two-stage decay with exponential segments.
+      let cursor = attackSec;
+      for (const t of [0.035, 0.08, 0.16, 0.32, 0.64, 1.28, 2.56]) {
+        if (t >= holdSec) break;
+        gain.gain.exponentialRampToValueAtTime(
+          Math.max(0.00008, levelAt(t)),
+          t0 + t,
+        );
+        cursor = t;
+      }
+      if (holdSec > cursor) {
+        gain.gain.exponentialRampToValueAtTime(
+          Math.max(0.00008, levelAt(holdSec)),
+          damperAt,
+        );
+      }
+      // The damper: not a hard cut, a felt landing — quick, but
+      // with a soft edge, and the room keeps a little of the ring.
+      gain.gain.exponentialRampToValueAtTime(
+        Math.max(0.00005, amp * 0.0012),
+        damperAt + releaseSec,
+      );
+      osc.connect(gain);
+      gain.connect(noteGain);
       osc.start(t0);
-      osc.stop(t0 + note.dur + 0.05);
-      oscillators.push(osc);
+      osc.stop(stopAt);
+      sources.push(osc);
+      nodes.push(gain);
+    }
+
+    // Hammer felt and key noise at the attack, damper felt at the
+    // release — quiet, but their absence is what makes synthesized
+    // piano sound disembodied.
+    playNoise(
+      t0,
+      0.04,
+      note.hand === "left" ? 1150 : 2100 + velocity * 1800,
+      0.012 + velocity * 0.03,
+      noteGain,
+    );
+    if (holdSec < 3) {
+      playNoise(damperAt, 0.03, 720, 0.006 + velocity * 0.006, noteGain);
     }
   }
 
   return {
     stop: () => {
-      for (const osc of oscillators) {
+      const now = ctx.currentTime;
+      master.gain.cancelScheduledValues(now);
+      master.gain.setTargetAtTime(0, now, 0.025);
+      for (const source of sources) {
         try {
-          osc.stop();
+          source.stop(now + 0.12);
         } catch {
           // already stopped
         }
       }
-      master.disconnect();
+      window.setTimeout(() => {
+        for (const node of nodes) {
+          try {
+            node.disconnect();
+          } catch {
+            // already disconnected
+          }
+        }
+      }, 180);
     },
   };
 }
