@@ -24,7 +24,7 @@ against `~/workspace/ts-spaces/<slug>/app.db`.
 
 ## Score component review rule
 
-Whenever the score component changes (`client/src/GrandStaff.tsx` or
+Whenever the score component changes (`client/src/GrandStaff.tsx`, `client/src/notation.ts`, or
 `client/src/glyphs.ts` — notation, spacing, glyphs, stems, rests,
 accidentals, time signature, or the pitch trace under the score), a
 professional-pianist reviewer must look at rendered screenshots of it

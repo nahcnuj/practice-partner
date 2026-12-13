@@ -7,7 +7,7 @@
 // whole-bar rests belong only to a confirmed meter.
 
 import { describe, expect, test } from "bun:test";
-import { quantizeNotes } from "../client/src/GrandStaff";
+import { quantizeNotes } from "../client/src/notation";
 import type { FeatureSummary } from "../client/src/audio";
 
 // Eight quarter notes in the treble at BPM 60 (one beat = 1s),

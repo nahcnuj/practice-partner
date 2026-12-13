@@ -2,7 +2,6 @@
   "name": "hatch-ts-space-lian-xi-xiang-shou",
   "private": true,
   "type": "module",
-  "packageManager": "bun@1.3.10",
   "scripts": {
     "typecheck": "bun x tsc --noEmit -p client/tsconfig.json && bun x tsc --noEmit -p server/tsconfig.json",
     "build": "bun run build:server && bun run build:client",
@@ -11,7 +10,6 @@
     "test": "bun test tests/"
   },
   "dependencies": {
-    "@hatch/space-sdk": "file:/opt/hatch/skills/spaces/ts-runtime/dist/space-sdk.tgz",
     "@tanstack/react-query": "5.100.10",
     "drizzle-orm": "0.45.2",
     "react": "19.2.5",
