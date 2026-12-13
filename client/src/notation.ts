@@ -108,6 +108,32 @@ export interface QuantizedOverlay {
 // desktop width blows a quarter-note bar up — there, more bars
 // simply fit, at the same engraved size.
 export const QUARTER_ONLY_BAR_UNITS = 3.22; // 4 beats × 0.78 units + 0.1 trail pad
+
+// Ideal horizontal spacing by written value (user, 2026-12-13,
+// sharing standard engraving practice): a note's width is NOT
+// proportional to its duration — in MuseScore's default a half
+// note takes 1.5× a quarter note's width, not 2×, and each
+// doubling of duration multiplies the spacing by that same 1.5
+// (the spacing ratio), so a whole note is 2.25 quarters wide and
+// a dotted half about 1.9. The score scrolls sideways, so no bar
+// is stretched to a right edge and this ratio can be the initial
+// width every value asks for. It is only the initial width:
+// scoreLayout in GrandStaff.tsx widens any segment whose ink
+// (noteheads, accidental columns, dots, displaced heads) needs
+// more room, which at this scale is what governs values shorter
+// than a quarter — an eighth's ideal 0.52 units is less than a
+// notehead's own width, so eighths and sixteenths keep the
+// head-clearance minima they already had. The quarter anchor
+// itself is the portrait scale above: a quarter-only bar still
+// fits about two to a portrait phone.
+export const QUARTER_SPACING_UNITS = 0.78;
+export const SPACING_RATIO_PER_DOUBLING = 1.5;
+export function idealSpacingUnits(durBeats: number): number {
+  return (
+    QUARTER_SPACING_UNITS *
+    Math.pow(SPACING_RATIO_PER_DOUBLING, Math.log2(Math.max(durBeats, 0.25)))
+  );
+}
 const SCORE_CLEF_RESERVE_PX = 124; // brace + clefs + time signature + first-note inset
 const SCORE_PX_PER_UNIT_MIN = 31;
 const SCORE_PX_PER_UNIT_MAX = 38;

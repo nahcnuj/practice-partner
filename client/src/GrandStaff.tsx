@@ -48,7 +48,7 @@ NotationNote,
 QuantizedOverlay,
 StaffKind,
 } from "./notation";
-import { scorePxPerUnit } from "./notation";
+import { idealSpacingUnits, scorePxPerUnit } from "./notation";
 import { MUSIC_GLYPHS, TIME_SIG_DIGITS, type MusicGlyph } from "./glyphs";
 // Bar numbering is shared with the coaching words and the chat
 // handoff (server/src/measures.ts), so the number printed over a
@@ -412,18 +412,25 @@ function noteColumnGeometry(
   return { leftSpaces: left, rightSpaces: right, signLeftSpaces: signLeft, signColumns };
 }
 
-// Engraving spacing on ONE beat grid shared by both staves, with a
-// constant beat width inside each bar: every beat start in a bar is
-// the same distance from the next, so events sharing a beat line
-// up vertically in either staff. A bar's size follows its beats:
-// the beat where the notes are packed tightest sets the one-beat
-// width for the whole bar — measured by what that beat actually
-// holds (the sum of the minimum spacings between its event
-// columns), not by extrapolating its smallest gap across a whole
-// beat. A lone sixteenth at the end of a beat therefore no longer
-// stretches every beat of the bar to four sixteenth-spacings, and
-// a bar of long notes or rests stays compact instead of inheriting
-// a width from one dense moment. Inside a beat, subdivisions sit
+// Engraving spacing on ONE beat grid shared by both staves, so
+// events sharing a beat line up vertically in either staff. A
+// value's initial width follows standard engraving practice, not
+// its duration: a half note is 1.5× a quarter's width, not 2×
+// (MuseScore's default spacing ratio; idealSpacingUnits in
+// notation.ts), a whole note 2.25×. The score scrolls sideways,
+// so nothing is stretched to a right edge and that ratio can be
+// the width each value asks for, widened only where the ink
+// itself — noteheads, accidental columns, dots, displaced heads
+// — needs more room. That minimum is what governs values shorter
+// than a quarter at this scale (an eighth's ideal width is less
+// than a notehead), so dense beats still take the full width
+// their columns need, measured by what the beat actually holds
+// (the sum of the minimum spacings between its event columns),
+// not by extrapolating its smallest gap across a whole beat.
+// Each beat of a bar takes its own width this way: a dense beat
+// no longer stretches the bar's quarter-note beats to its width,
+// and a long value's beats share its compressed width instead of
+// each claiming a quarter's room. Inside a beat, subdivisions sit
 // on columns spaced by those minima, with any slack spread toward
 // their proportional places; unitsAt interpolates between the
 // columns, which is also how the raw pitch trace is placed — on
@@ -437,8 +444,8 @@ export function scoreLayout(
   // Minimum center-to-center distance from the previous notehead
   // to each accidental-bearing notehead, keyed by that note's beat
   // (see accidentalNeeds). Inside a bar it widens the segment
-  // before that notehead (and so, through the densest beat, the
-  // bar); at a barline it is absorbed by the padding after the
+  // before that notehead; at a barline it is absorbed by the
+  // padding after the
   // previous bar instead.
   accidentalNeeds: ReadonlyMap<number, { units: number; sinceBeat: number | null; columns: number; insetSpaces: number }>,
 ): {
@@ -453,13 +460,16 @@ export function scoreLayout(
     index: number;
     start: number; // first beat position in the bar (clipped to the span)
     end: number; // bar end grid point (clipped to the span)
+    // Mean width per beat, only a fallback for offsetInBar when a
+    // bar somehow has no anchors; the real layout is per-beat.
     beatWidth: number;
+    width: number; // sum of the bar's beat-slice widths
     trailPad: number;
     unitsStart: number;
     // Column anchors inside the bar: beat position -> units from
-    // the bar's first beat. Beat boundaries land exactly on
-    // multiples of beatWidth; subdivision columns sit between
-    // them at their spaced places.
+    // the bar's first beat. Each beat boundary lands at the sum
+    // of the widths of the beats before it; subdivision columns
+    // sit between them at their spaced places.
     anchors: { beat: number; units: number }[];
   }
   const bars: Bar[] = [];
@@ -470,7 +480,7 @@ export function scoreLayout(
     const start = Math.max(0, nominalStart);
     const end = Math.min(quantized.endBeat, nominalStart + layoutBeats);
     if (end - start <= 1e-6) continue;
-    bars.push({ index, start, end, beatWidth: 0, trailPad: 0, unitsStart: 0, anchors: [] });
+    bars.push({ index, start, end, beatWidth: 0, width: 0, trailPad: 0, unitsStart: 0, anchors: [] });
   }
   if (bars.length === 0) {
     bars.push({
@@ -478,6 +488,7 @@ export function scoreLayout(
       start: 0,
       end: Math.max(0.25, quantized.endBeat),
       beatWidth: 0.78,
+      width: 0.78 * Math.max(0.25, quantized.endBeat),
       trailPad: 0,
       unitsStart: 0,
       anchors: [],
@@ -585,26 +596,31 @@ export function scoreLayout(
   });
 
   // Center-to-center room consecutive events in one staff need,
-  // by how far apart they start: a quarter's room for a quarter
-  // spacing, less for eighths, least for sixteenths (their heads
-  // just clear each other — sixteenths only need to stay
-  // readable). A long value needs less room per beat than a
-  // quarter does, a rest glyph is narrower than a notehead, a
-  // dotted value needs its dot's room before the note that
-  // completes it, and an accidental needs the sign's room before
-  // its head.
+  // by how far apart they start. At a quarter or longer the
+  // initial width is the engraving ratio (idealSpacingUnits):
+  // a half note's room is 1.5 quarters, a whole note's 2.25,
+  // never proportional to duration. A segment that is only the
+  // first beat of a longer value (the next column is the other
+  // staff's, a beat later) takes that value's per-beat share of
+  // its compressed width, so the beats of a half note together
+  // still add up to 1.5 quarters. Below a quarter the ideal
+  // width is narrower than a notehead, so head clearance sets
+  // the room instead: a sixteenth column gets a head's width, an
+  // eighth a head plus clear air, so dense beamed chords no
+  // longer merge head-to-head (pianist review, 2026-12-13,
+  // session 14 bars 8-10). A rest glyph is narrower than a
+  // notehead, a dotted value needs its dot's room before the
+  // note that completes it, and an accidental needs the sign's
+  // room before its head.
   const baseSpacing = (gap: number, prev: LayoutEvent | null): number => {
-    if (prev && (prev.wholeBar || prev.durBeats >= 4)) return prev.wholeBar ? 0.34 : 0.42;
-    // Subdivision spacing figured against the notehead itself
-    // (about 1.1 staff spaces wide; one unit is roughly 1.6
-    // spaces at the standard scale): a sixteenth column gets
-    // a head's width, an eighth a head plus clear air, so
-    // dense beamed chords no longer merge head-to-head
-    // (pianist review, 2026-12-13, session 14 bars 8-10).
+    if (prev?.wholeBar) return 0.34;
     if (gap <= 0.25 + 1e-6) return 0.72;
     if (gap <= 0.5 + 1e-6) return 0.85;
     if (gap < 1 - 1e-6) return 0.95;
-    return prev && prev.durBeats >= 2 ? 0.58 : 0.78;
+    if (prev && prev.durBeats > gap + 1e-6) {
+      return (idealSpacingUnits(prev.durBeats) / prev.durBeats) * gap;
+    }
+    return idealSpacingUnits(gap);
   };
   const spacingNeeded = (prev: LayoutEvent, next: LayoutEvent): number => {
     const gap = next.beatPos - prev.beatPos;
@@ -627,7 +643,7 @@ export function scoreLayout(
   };
 
   // Spacing that crosses a barline is not charged to either bar's
-  // beat width: it becomes padding after the earlier bar, where
+  // beats: it becomes padding after the earlier bar, where
   // the barline and an opening accidental already live.
   const crossBarNeeds: { barIndex: number; fromBeat: number; spacing: number }[] = [];
   for (const staff of ["treble", "bass"] as const) {
@@ -652,21 +668,22 @@ export function scoreLayout(
     }
   }
 
-  // One beat width per bar, set by the bar's most packed beat:
-  // each beat slice is measured by the event columns inside it
-  // (both staves merged, so a column is one vertical line), and
-  // the slice's required width is the sum of the minimum spacings
-  // between successive columns — what the beat actually holds.
-  // The widest slice, floored so a bar of long notes or rests
-  // still reads as a bar, becomes every beat's width. The cap is
-  // now only a guard against a pathological detection (a beat of
-  // nothing but second-clusters with staggered signs): at the
-  // old 3.6 a dense beat was still squeezed until heads, signs,
-  // stems, beams and ties merged (pianist review, 2026-12-13,
-  // session 14 bars 8-10). The score scrolls sideways — one
-  // grand staff per take, as the player asked — so a dense bar
-  // simply takes the width its contents need instead of
-  // crowding them.
+  // Each beat slice takes its own width: the slice is measured
+  // by the event columns inside it (both staves merged, so a
+  // column is one vertical line), and its required width is the
+  // sum of the minimum spacings between successive columns —
+  // what the beat actually holds, starting from each value's
+  // engraving-ratio width and widened by the ink minima below.
+  // A dense beat therefore widens only itself, not the whole
+  // bar, and the beats of a long value share its compressed
+  // width. The cap is only a guard against a pathological
+  // detection (a beat of nothing but second-clusters with
+  // staggered signs): at the old 3.6 a dense beat was still
+  // squeezed until heads, signs, stems, beams and ties merged
+  // (pianist review, 2026-12-13, session 14 bars 8-10). The
+  // score scrolls sideways — one grand staff per take, as the
+  // player asked — so a dense beat simply takes the width its
+  // contents need instead of crowding them.
   const MAX_BEAT_WIDTH = 16;
   const eventsAt = new Map<number, LayoutEvent[]>();
   for (const event of events) {
@@ -680,9 +697,19 @@ export function scoreLayout(
     columns: number[]; // anchor beat positions, start..end inclusive
     segmentMins: number[]; // minimum units between successive columns
     required: number; // sum of segmentMins
+    width: number; // required, floored and capped (set per bar below)
   }
   const slicesOf = (bar: Bar): BeatSlice[] => {
     const slices: BeatSlice[] = [];
+    // Nominal cumulative units of each column in this bar, from
+    // the segment minima as they are figured. A spacing need
+    // measured from an earlier column (an accidental's room from
+    // the previous notehead, ink extents across a held value)
+    // is charged only the part not already granted by the
+    // segments in between, instead of landing in full on the
+    // last segment before the column it belongs to.
+    const columnUnits = new Map<number, number>([[bar.start, 0]]);
+    let cumulative = 0;
     for (let start = bar.start; start < bar.end - 1e-6; start += 1) {
       const end = Math.min(bar.end, start + 1);
       const inner = [
@@ -699,13 +726,36 @@ export function scoreLayout(
         const to = columns[i + 1] ?? end;
         const prevEvents = eventsAt.get(from) ?? [];
         const nextEvents = eventsAt.get(to) ?? [];
-        // A beat slice with nothing starting in it — the middle
-        // of a whole note, a whole-bar rest — asks only for the
-        // floor width, never a quarter note's room.
+        // A beat with nothing starting in it is the continuation
+        // of a longer value: it takes its per-beat share of that
+        // value's compressed width (the second beat of a half
+        // note asks for 0.585 units, not a quarter's 0.78), so
+        // the value's beats add up to its engraving-ratio width.
+        // A whole-bar rest's continuation asks only for the
+        // compact rest width.
+        const coveringEvents =
+          prevEvents.length === 0
+            ? events.filter(
+                (event) =>
+                  event.beatPos < from - 1e-6 &&
+                  event.beatPos + event.durBeats > from + 1e-6,
+              )
+            : [];
+        const coveringShare =
+          coveringEvents.length > 0 && to - from >= 1 - 1e-6
+            ? Math.max(
+                ...coveringEvents.map((event) =>
+                  event.wholeBar
+                    ? 0.34
+                    : idealSpacingUnits(event.durBeats) / event.durBeats,
+                ),
+              )
+            : null;
         let spacing =
-          prevEvents.length === 0 && nextEvents.length === 0
+          coveringShare ??
+          (prevEvents.length === 0 && nextEvents.length === 0
             ? 0.34
-            : baseSpacing(to - from, prevEvents[0] ?? null);
+            : baseSpacing(to - from, prevEvents[0] ?? null));
         const isQuarterRest = (event: LayoutEvent) =>
           event.kind === "rest" && event.durBeats >= 1 && event.durBeats < 2;
         if (
@@ -717,11 +767,12 @@ export function scoreLayout(
           spacing += 0.1;
         } else if (
           prevEvents.some((event) => event.kind === "rest") ||
-          nextEvents.some((event) => event.kind === "rest")
+          nextEvents.some((event) => event.kind === "rest") ||
+          coveringEvents.some((event) => event.kind === "rest")
         ) {
           spacing -= 0.06;
         }
-        // Optical spacing inside the constant beat width: in a
+        // Optical spacing inside the beat: in a
         // dotted-quarter + eighth + quarter figure, the eighth is
         // not placed at the exact midpoint of its beat. It sits a
         // little earlier, so the dotted value does not sprawl and
@@ -774,39 +825,87 @@ export function scoreLayout(
           }
         }
         // A sign before the next column needs its room even when
-        // the previous column holds only the other staff.
+        // the previous column holds only the other staff. The
+        // need is measured from the previous notehead in that
+        // staff; when that head is beats earlier (a held value),
+        // the segments since then have already granted part of
+        // it, and only the remainder lands on this segment.
         if (
           nextEvents.some(
             (event) =>
               event.kind === "note" && accidentalAt.has(`${event.staff}@${event.beatPos}`),
           )
         ) {
-          spacing = Math.max(
-            spacing,
-            accidentalNeeds.get(to)?.units ?? 0.95,
-          );
+          const need = accidentalNeeds.get(to);
+          let units = need?.units ?? 0.95;
+          if (
+            need?.sinceBeat != null &&
+            need.sinceBeat >= bar.start - 1e-6 &&
+            need.sinceBeat < from - 1e-6
+          ) {
+            units -=
+              (columnUnits.get(from) ?? cumulative) -
+              (columnUnits.get(need.sinceBeat) ?? 0);
+          }
+          spacing = Math.max(spacing, units);
         }
-        // Ink extents: the segment must hold the previous
-        // column's rightward ink, clear air, and the next
-        // column's leftward ink — displaced heads, ledger
+        // Ink extents: the distance from the previous column's
+        // ink to the next column's ink — displaced heads, ledger
         // lines, dots, flags and the dedicated accidental
-        // columns included (noteColumnGeometry). This is the
-        // floor that keeps dense columns from merging however
-        // the other spacing rules above figured it; plain
-        // columns keep their compact spacing (a head, a hair
-        // of air, a head), while any column whose ink reaches
-        // past a plain head gets a full breath of air.
-        const prevExtent = columnExtents.get(from);
+        // columns included (noteColumnGeometry) — must hold the
+        // previous rightward extent, clear air, and the next
+        // leftward extent. This is the floor that keeps dense
+        // columns from merging however the other spacing rules
+        // above figured it; plain columns keep their compact
+        // spacing (a head, a hair of air, a head), while any
+        // column whose ink reaches past a plain head gets a full
+        // breath of air. It is charged only when the next column
+        // actually has ink: a dotted half note's dot may hang
+        // over the empty beat that follows it, and charging the
+        // dot's extent to that beat would undo the value's
+        // compressed width. When the previous ink is beats
+        // earlier (a held value), only the part of the distance
+        // not already granted lands on this segment.
         const nextExtent = columnExtents.get(to);
-        if (prevExtent || nextExtent) {
-          const right = prevExtent?.right ?? 0;
-          const left = nextExtent?.left ?? 0;
-          const air = Math.max(right, left) > 0.8 ? 0.42 : 0.18;
-          spacing = Math.max(spacing, (right + air + left) / SPACES_PER_UNIT);
+        if (nextExtent) {
+          const prevColumnBeat =
+            prevEvents.length > 0
+              ? from
+              : events.reduce<number | null>(
+                  (latest, event) =>
+                    event.beatPos < from - 1e-6 &&
+                    (latest == null || event.beatPos > latest)
+                      ? event.beatPos
+                      : latest,
+                  null,
+                );
+          const prevExtent =
+            prevColumnBeat != null ? columnExtents.get(prevColumnBeat) : undefined;
+          if (prevExtent && prevColumnBeat != null) {
+            const right = prevExtent.right;
+            const left = nextExtent.left;
+            const air = Math.max(right, left) > 0.8 ? 0.42 : 0.18;
+            const granted =
+              prevColumnBeat >= bar.start - 1e-6
+                ? (columnUnits.get(from) ?? cumulative) -
+                  (columnUnits.get(prevColumnBeat) ?? 0)
+                : 0;
+            spacing = Math.max(
+              spacing,
+              (right + air + left) / SPACES_PER_UNIT - granted,
+            );
+          }
         }
-        segmentMins.push(
-          Math.max(prevEvents.some((event) => event.wholeBar) ? 0.3 : 0.42, spacing),
+        const segmentMin = Math.max(
+          prevEvents.some((event) => event.wholeBar) ||
+            coveringEvents.some((event) => event.wholeBar)
+            ? 0.3
+            : 0.42,
+          spacing,
         );
+        segmentMins.push(segmentMin);
+        cumulative += segmentMin;
+        columnUnits.set(to, cumulative);
       }
       slices.push({
         start,
@@ -814,35 +913,59 @@ export function scoreLayout(
         columns,
         segmentMins,
         required: segmentMins.reduce((sum, value) => sum + value, 0),
+        width: 0,
       });
     }
     return slices;
   };
   for (const bar of bars) {
     const hasNotes = quantized.notes.some((note) => barIndexOf(note.beatPos) === bar.index);
-    // Floors: a played bar of nothing but long values still
-    // reads as a bar; a bar of nothing but rests is compact,
-    // its whole-bar rest centered in a narrow bar.
-    let beatWidth = hasNotes ? 0.55 : 0.34;
+    // Floors per beat: a played bar of nothing but the longest
+    // values still reads as a bar (a whole note's beats share
+    // its 2.25-quarter width, about 0.44 a beat); a bar of
+    // nothing but rests is compact, its whole-bar rest centered
+    // in a narrow bar.
+    const floorPerBeat = hasNotes ? 0.44 : 0.34;
     const slices = slicesOf(bar);
     for (const slice of slices) {
-      const sliceBeats = slice.end - slice.start;
-      if (sliceBeats > 1e-6) {
-        beatWidth = Math.max(beatWidth, slice.required / sliceBeats);
-      }
+      const sliceBeats = Math.max(0.25, slice.end - slice.start);
+      slice.width = Math.min(
+        MAX_BEAT_WIDTH * sliceBeats,
+        Math.max(slice.required, floorPerBeat * sliceBeats),
+      );
     }
-    bar.beatWidth = Math.min(MAX_BEAT_WIDTH, beatWidth);
-    // Column anchors: beat boundaries on the constant grid, and
-    // inside each beat the columns at their minimum spacings
-    // with the beat's slack spread in proportion to the gaps, so
-    // a subdivision sits at its proportional place whenever the
+    // Minimum bar width (pianist review, 2026-12-13): a bar of
+    // nothing but long values and rests — the demo's bars 3-5 —
+    // came out so compressed beside the quarter-note bars that
+    // its rests and half notes crowded the barlines, even though
+    // each value had its engraving-ratio width. A played bar
+    // therefore takes at least 0.6 units a beat (2.4 in 4/4,
+    // against a quarter bar's ~3.2), the extra spread over its
+    // beats in proportion; a rest-only bar (the demo's bars
+    // 4-5, rests in both staves) stays a little narrower at
+    // 0.56 a beat, but no longer collapses to its rests' raw
+    // ratio width. The ratio still governs every bar wider
+    // than the minimum.
+    const minBarWidth = (hasNotes ? 0.6 : 0.56) * (bar.end - bar.start);
+    const slicesWidth = slices.reduce((sum, slice) => sum + slice.width, 0);
+    if (slicesWidth > 1e-6 && slicesWidth < minBarWidth) {
+      const stretch = minBarWidth / slicesWidth;
+      for (const slice of slices) slice.width *= stretch;
+    }
+    bar.width = slices.reduce((sum, slice) => sum + slice.width, 0);
+    bar.beatWidth = bar.width / Math.max(0.25, bar.end - bar.start);
+    // Column anchors: each beat boundary at the sum of the
+    // widths of the beats before it, and inside each beat the
+    // columns at their minimum spacings with the beat's slack
+    // (from the floor) spread in proportion to the gaps, so a
+    // subdivision sits at its proportional place whenever the
     // beat is wider than its contents require. A beat narrower
     // than its contents (the cap) squeezes its segments evenly.
     const anchors: { beat: number; units: number }[] = [];
     let units = 0;
     for (const slice of slices) {
       const sliceBeats = slice.end - slice.start;
-      const sliceWidth = bar.beatWidth * sliceBeats;
+      const sliceWidth = slice.width;
       const slack = sliceWidth - slice.required;
       slice.columns.forEach((column, i) => {
         if (i === 0) {
@@ -862,7 +985,7 @@ export function scoreLayout(
       });
     }
     if (anchors.length === 0) {
-      anchors.push({ beat: bar.start, units: 0 }, { beat: bar.end, units: bar.beatWidth });
+      anchors.push({ beat: bar.start, units: 0 }, { beat: bar.end, units: bar.width });
     }
     bar.anchors = anchors;
   }
@@ -927,13 +1050,31 @@ export function scoreLayout(
         need.spacing - (offsetInBar(bar, bar.end) - offsetInBar(bar, need.fromBeat)),
       );
     }
+    // Room behind a long value that ends the bar (pianist
+    // review, 2026-12-13): the demo's bar-2 and bar-8 half
+    // notes and bar-9's last rest sat close enough to the
+    // barline to read shorter than their value — the barline
+    // inset eats into the value's compressed width, leaving a
+    // half note barely a quarter's room behind its head. A
+    // half-or-longer note or rest ending the bar keeps at
+    // least 72% of its engraving-ratio width between its head
+    // and the barline; the padding after the bar grows to
+    // grant it, so no beat position inside the bar moves.
+    for (const event of events) {
+      if (event.wholeBar || event.durBeats < 2) continue;
+      if (barIndexOf(event.beatPos) !== bar.index) continue;
+      if (event.beatPos + event.durBeats < bar.end - 1e-6) continue;
+      const headToBarline =
+        offsetInBar(bar, bar.end) - offsetInBar(bar, event.beatPos) - barlineInsetUnits;
+      trail = Math.max(trail, idealSpacingUnits(event.durBeats) * 0.72 - headToBarline);
+    }
     bar.trailPad = Math.max(0, trail);
   }
 
   let totalUnits = 0;
   for (const bar of bars) {
     bar.unitsStart = totalUnits;
-    totalUnits += (bar.end - bar.start) * bar.beatWidth + bar.trailPad;
+    totalUnits += bar.width + bar.trailPad;
   }
   const unitsAt = (beatPos: number): number => {
     if (beatPos <= 0) return 0;
@@ -1273,12 +1414,13 @@ export function GrandStaff({
       ? Math.max(FEEDBACK_WINDOW_SEC, spanMax - spanMin + 1)
       : FEEDBACK_WINDOW_SEC;
   // The written score is spaced like an ordinary score, not
-  // stretched to the time it took: one constant beat width inside
-  // each bar on the shared beat grid, set by that bar's most
-  // packed beat (a bar whose densest beat holds eighths or
-  // sixteenths is wider, a bar of long notes or rests narrower),
-  // drawn at the standard scale where about two quarter-note-only
-  // 4/4 bars fit a portrait phone's width past the clefs (see
+  // stretched to the time it took and not proportional to
+  // duration either: each value's initial width follows the
+  // engraving spacing ratio (a half note 1.5× a quarter, see
+  // idealSpacingUnits in notation.ts) on the shared beat grid,
+  // widened only where a beat's ink needs more room, drawn at
+  // the standard scale where about two quarter-note-only 4/4
+  // bars fit a portrait phone's width past the clefs (see
   // scorePxPerUnit in notation.ts), scrolling sideways as one
   // grand staff per take.
   const basePxPerUnit = scorePxPerUnit(viewportW);
@@ -1571,7 +1713,7 @@ export function GrandStaff({
     // position (per staff, since the two hands are detected
     // independently), and samples between anchors interpolate.
     // A recorded sound therefore begins under its own notehead
-    // and follows the bar's beat width, instead of sitting at its
+    // and follows the written spacing, instead of sitting at its
     // raw time-proportional place — early or late by the snap,
     // and magnified wherever a bar is wide.
     const warpAnchors: Record<StaffKind, { raw: number; written: number }[]> = {
@@ -2633,8 +2775,8 @@ export function GrandStaff({
           // exactly where the sign sits: a sign placed by its own
           // head's clearance alone touched the stem (シ♭4・シ♮4)
           // and bit into displaced heads. The layout reserved
-          // this dedicated column in the bar's beat width (or
-          // the padding after the previous barline), so the
+          // this dedicated column in the segment before the chord
+          // (or the padding after the previous barline), so the
           // clearance comes out of that room, not out of the
           // previous note.
           const clearance = staffSpace * ACCIDENTAL_CLEARANCE_SPACES;
