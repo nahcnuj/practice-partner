@@ -1,0 +1,242 @@
+// Measure numbers for the written score and for the words about
+// it, from one shared counting so the two can never disagree.
+//
+// Why this exists (2026-12-13): the companion said 「後半で高い
+// ほうへ上がっていくところ」 about a through-play of 「小さな
+// 世界」, the user asked 「何小節目？」, and the honest answer was
+// that nobody could say — the score had barlines but no bar
+// numbers drawn on it, and the verbalization never received the
+// notation's measure positions at all, only a pitch-contour
+// string. 「記譜してるんだから見えてるはずだよ」 is exactly
+// right: if it is written, its measures can be counted, and the
+// coaching words and the chat handoff must be able to name a
+// place as 「第○小節」 instead of 「後半のあたり」.
+//
+// This module is pure (no SDK, no React) so the server coaching,
+// the chat share, the client's drawn bar numbers, and the tests
+// all count the same way. It lives under server/src because the
+// server cannot import from client/src (its tsconfig root), while
+// the client already includes server/src.
+//
+// Counting follows ordinary score convention: the first complete
+// bar is 第1小節. Notes before the first downbeat are a pickup
+// (弱起, bar 0) and carry no number on the staff, so a number
+// named in words matches the number printed over that bar — and,
+// when the meter reading is right, the number in the player's
+// own sheet music.
+
+export interface MeasureNote {
+  midi: number;
+  /** Seconds from the session start, as detected on-device. */
+  start: number;
+  dur: number;
+}
+
+export interface MeasureMeter {
+  beatsPerBar: number;
+  confidence: number;
+  /** Beat position of the first note inside its bar (0 = downbeat). */
+  phase: number;
+}
+
+export interface MeasureSummary {
+  beatsPerBar: number;
+  confidence: number;
+  /** Beats of pickup before the first downbeat (0 = starts on it). */
+  pickupBeats: number;
+  /** Number of the last complete bar (第totalBars小節まで). */
+  totalBars: number;
+  /**
+   * Robust top pitch of the treble side in each bar, index 0 =
+   * 第1小節; null where the treble side has no note that bar.
+   * "Robust" only for locating the mountain: a very high note
+   * (ド♯6 and above) struck together with a much lower note at a
+   * harmonic interval is the lower note's partial, not the
+   * melody's peak — レ♯6/ミ6 phantoms over a bass note once
+   * outranked the real ド6 peak of a through-play. Such notes
+   * stay in the written score; they just do not locate the peak.
+   */
+  barTops: (number | null)[];
+  /** Bar of the highest robust treble top, earliest on a tie. */
+  peakBar: number | null;
+  peakMidi: number | null;
+  /**
+   * The mountain in the latter half: highest robust treble top
+   * among bars past the halfway point. This is the place the
+   * words mean by 「後半で高いほうへ上がるところ」, named by
+   * number instead.
+   */
+  latePeakBar: number | null;
+  latePeakMidi: number | null;
+  /** One or two sentences naming the places, for storage/chat. */
+  text: string;
+}
+
+const NOTE_NAMES = [
+  "ド",
+  "ド♯",
+  "レ",
+  "レ♯",
+  "ミ",
+  "ファ",
+  "ファ♯",
+  "ソ",
+  "ソ♯",
+  "ラ",
+  "ラ♯",
+  "シ",
+];
+
+export function measureNoteName(midi: number): string {
+  const rounded = Math.round(midi);
+  const name = NOTE_NAMES[((rounded % 12) + 12) % 12] ?? "";
+  return `${name}${Math.floor(rounded / 12) - 1}`;
+}
+
+/**
+ * The bar number a beat position belongs to: 1 for the first
+ * complete bar, 0 for a pickup before the first downbeat.
+ * `firstDownbeatBeat` is the beat position of that first
+ * downbeat (0 when the first note is the downbeat).
+ */
+export function barNumberAtBeat(
+  beatPos: number,
+  beatsPerBar: number,
+  firstDownbeatBeat: number,
+): number {
+  if (beatsPerBar <= 0) return 0;
+  return Math.floor((beatPos - firstDownbeatBeat) / beatsPerBar) + 1;
+}
+
+/** Beat position of the first downbeat, from a meter phase. */
+export function firstDownbeatBeat(meter: MeasureMeter): number {
+  const bpb = meter.beatsPerBar;
+  return (bpb - (meter.phase % bpb)) % bpb;
+}
+
+// Intervals (semitones above a simultaneously struck lower note)
+// at which a very high detection is that note's partial rather
+// than a played pitch: the harmonic series' 3rd–10th partials,
+// as they showed up over bass notes in real recordings.
+const PARTIAL_INTERVALS = new Set([19, 24, 26, 28, 31, 36, 38, 40]);
+
+function isPartialPhantom(note: MeasureNote, all: MeasureNote[]): boolean {
+  if (note.midi < 85) return false;
+  // The lower note need not start at the same instant: a partial
+  // can be stamped a few frames into the bass note's ring, so
+  // overlap (started just before, still sounding) counts.
+  return all.some(
+    (other) =>
+      other !== note &&
+      other.start <= note.start + 0.12 &&
+      other.start >= note.start - 0.35 &&
+      other.start + other.dur >= note.start - 0.05 &&
+      PARTIAL_INTERVALS.has(note.midi - other.midi),
+  );
+}
+
+/**
+ * Count the measures of one performance from its detected notes,
+ * estimated tempo, and meter reading — the same inputs the score
+ * is quantized from, so the numbers agree with the barlines.
+ * Null when there is no meter or tempo to count with: then the
+ * words must not invent a measure number.
+ */
+export function summarizeMeasures(input: {
+  notes: MeasureNote[];
+  tempoBpm: number | null;
+  meter: MeasureMeter | null;
+}): MeasureSummary | null {
+  const { tempoBpm, meter } = input;
+  if (tempoBpm == null || tempoBpm <= 0 || meter == null) return null;
+  const notes = [...input.notes].sort(
+    (a, b) => a.start - b.start || a.midi - b.midi,
+  );
+  const first = notes[0];
+  if (!first || notes.length < 2) return null;
+  const beatSec = 60 / tempoBpm;
+  const origin = first.start;
+  const bpb = meter.beatsPerBar;
+  const downbeat = firstDownbeatBeat(meter);
+  const beatOf = (note: MeasureNote) => (note.start - origin) / beatSec;
+  const barOf = (note: MeasureNote) =>
+    barNumberAtBeat(beatOf(note), bpb, downbeat);
+
+  const lastEndBeat = Math.max(
+    ...notes.map((note) => beatOf(note) + note.dur / beatSec),
+  );
+  const totalBars = Math.max(
+    1,
+    barNumberAtBeat(lastEndBeat - 1e-6, bpb, downbeat),
+  );
+
+  const barTops: (number | null)[] = Array.from(
+    { length: totalBars },
+    () => null,
+  );
+  for (const note of notes) {
+    if (note.midi < 60) continue; // treble side, as the score splits
+    if (isPartialPhantom(note, notes)) continue;
+    const bar = barOf(note);
+    if (bar < 1 || bar > totalBars) continue;
+    const current = barTops[bar - 1] ?? null;
+    if (current == null || note.midi > current) barTops[bar - 1] = note.midi;
+  }
+
+  const peakIn = (
+    fromBar: number,
+  ): { bar: number; midi: number } | null => {
+    let best: { bar: number; midi: number } | null = null;
+    for (let bar = Math.max(1, fromBar); bar <= totalBars; bar++) {
+      const top = barTops[bar - 1];
+      if (top == null) continue;
+      if (!best || top > best.midi) best = { bar, midi: top };
+    }
+    return best;
+  };
+  const peak = peakIn(1);
+  const latePeak = peakIn(Math.floor(totalBars / 2) + 1);
+
+  const pickupBeats = downbeat;
+  const parts: string[] = [
+    `記譜の推定では全${totalBars}小節（${bpb}/4拍子${
+      pickupBeats > 0 ? `、冒頭は${pickupBeats}拍の弱起で第1小節はその次の小節` : ""
+    }）。`,
+  ];
+  if (latePeak && totalBars >= 4) {
+    parts.push(
+      `高いほうへ上がる山は第${latePeak.bar}小節あたり（その小節の一番高い音は近似で${measureNoteName(latePeak.midi)}あたり）で、最後は第${totalBars}小節。`,
+    );
+  } else if (peak) {
+    parts.push(
+      `一番高いところは第${peak.bar}小節あたり（一番高い音は近似で${measureNoteName(peak.midi)}あたり）。`,
+    );
+  }
+
+  return {
+    beatsPerBar: bpb,
+    confidence: meter.confidence,
+    pickupBeats,
+    totalBars,
+    barTops,
+    peakBar: peak?.bar ?? null,
+    peakMidi: peak?.midi ?? null,
+    latePeakBar: latePeak?.bar ?? null,
+    latePeakMidi: latePeak?.midi ?? null,
+    text: parts.join(""),
+  };
+}
+
+/**
+ * The per-bar treble tops as one compact line of internal
+ * material for the coach model, so it can locate a rise or a
+ * quiet stretch by bar number. Note names here are material,
+ * not wording: the prompt forbids reciting them.
+ */
+export function barTopsLine(summary: MeasureSummary): string | null {
+  if (summary.totalBars > 64) return null;
+  const cells = summary.barTops.map(
+    (top, i) => `${i + 1}:${top == null ? "—" : measureNoteName(top)}`,
+  );
+  return `小節ごとの上側の音の上端（近似。場所を小節番号で言うための材料で、音名を並べて感想にしないこと）: ${cells.join(" ")}`;
+}

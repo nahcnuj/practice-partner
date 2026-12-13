@@ -18,6 +18,7 @@ import {
   type CoachingFeatures,
   type PreviousPractice,
 } from "../server/src/coaching";
+import type { MeasureSummary } from "../server/src/measures";
 
 const THROUGH_97S: CoachingFeatures = {
   durationSec: 97,
@@ -38,6 +39,25 @@ const PREVIOUS_CHECK: PreviousPractice = {
   longestStretchSec: 8.6,
   nextStep: "次は冒頭から少し先まで通してみようか。",
   sameSong: true,
+};
+
+// The notation's counting for that through-play, as re-analysed
+// from the debug recording: 39 bars, the late rise to ド6 in
+// bar 38. Places must be named by these numbers, not as
+// 「後半で高いほうへ上がっていくところ」.
+const MEASURES_39: MeasureSummary = {
+  beatsPerBar: 4,
+  confidence: 0.61,
+  pickupBeats: 0,
+  totalBars: 39,
+  barTops: Array.from({ length: 39 }, (_, i) =>
+    i === 37 ? 84 : i === 38 ? 81 : 72,
+  ),
+  peakBar: 38,
+  peakMidi: 84,
+  latePeakBar: 38,
+  latePeakMidi: 84,
+  text: "記譜の推定では全39小節（4/4拍子）。高いほうへ上がる山は第38小節あたり（その小節の一番高い音は近似でド6あたり）で、最後は第39小節。",
 };
 
 describe("interpretPracticeShape", () => {
@@ -185,5 +205,55 @@ describe("musicalObservation", () => {
   test("a bare note sequence says nothing rather than reciting", () => {
     expect(musicalObservation("ド4→レ4→ミ4（近似）", "piano")).toBeNull();
     expect(musicalObservation(null, "piano")).toBeNull();
+  });
+});
+
+describe("measure numbers in the words: 山は第38小節", () => {
+  const withMeasures: CoachingFeatures = { ...THROUGH_97S, measures: MEASURES_39 };
+
+  test("fallback names the mountain's bar and targets it from two bars before", () => {
+    const feedback = fallbackFeedback(
+      "piano",
+      "小さな世界",
+      withMeasures,
+      PREVIOUS_CHECK,
+    );
+    expect(feedback.heard).toContain("第38小節");
+    expect(feedback.nextStep).toContain("第36小節あたりから戻って");
+    expect(feedback.nextStep).toContain("第38小節");
+    expect(feedback.nextStep).toContain("片手ずつ");
+    expect(feedback.nextStep).toContain("前後をつなげて");
+  });
+
+  test("prompt material carries the counting and orders bar-number wording", () => {
+    const prompt = buildCoachPrompt(
+      "piano",
+      "小さな世界",
+      withMeasures,
+      PREVIOUS_CHECK,
+    );
+    expect(prompt).toContain("記譜の小節");
+    expect(prompt).toContain("全39小節");
+    expect(prompt).toContain("第38小節");
+    expect(prompt).toContain("38:ド6");
+    expect(prompt).toContain("番号のない曖昧な場所の言い方だけで済ませない");
+  });
+
+  test("without counted measures no bar number is invented", () => {
+    const feedback = fallbackFeedback(
+      "piano",
+      "小さな世界",
+      THROUGH_97S,
+      PREVIOUS_CHECK,
+    );
+    expect(feedback.heard).not.toContain("第38小節");
+    expect(feedback.nextStep).not.toContain("第36小節");
+    const prompt = buildCoachPrompt(
+      "piano",
+      "小さな世界",
+      THROUGH_97S,
+      PREVIOUS_CHECK,
+    );
+    expect(prompt).toContain("番号を推測して作らない");
   });
 });

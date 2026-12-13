@@ -10,14 +10,15 @@
 // confirm delivery, it confirmed failure itself, closing the
 // attempt before anyone could forward the summary.
 //
-// The working path is the relay agent's final answer, delivered
-// to the main agent as a handoff. So the relay agent's only job
-// is to output the handoff text as its final answer; it calls no
-// actions at all. The main agent — which can instruct side
-// chats — forwards the summary and confirms delivery through
-// confirmChatShare. The attempt stays pending until that
-// confirmation, and expectsAction is deliberately not set, so
-// satisfying a return contract cannot swallow the handoff.
+// The relay agent's final answer alone does not reach the chat
+// either (verified 2026-12-13: attempt stayed pending, nothing
+// arrived). The working path: the relay agent instructs the
+// side chat directly if it has that tool, otherwise it creates
+// a one-off immediate cron job whose delivery target is the
+// side chat, so the job's result is delivered there; then it
+// confirms through confirmChatShare. Verified end to end
+// 2026-12-13: a 【テスト送信】 test arrived in the side chat
+// and the attempt resolved to delivered (cron-delivery).
 //
 // Rules pinned by tests/chat-share.test.ts with the external send
 // replaced by a test double:
@@ -56,6 +57,8 @@ durationSec: number;
 longestStretchSec: number;
 tempoBpm: number | null;
 pitchContour: string | null;
+/** Measure landmarks in words (measures.ts), when counted. */
+measureSummary?: string | null;
 heard: string;
 nextStep: string;
 createdAt: Date;
@@ -106,13 +109,14 @@ minute: "2-digit",
 });
 const summary = [
 options.test
-? "これは「練習相手」スペースからサイドチャットへの送信が届くかを確認するテストです。届いたら、テスト送信であることが分かる形で短く声をかけてください。"
+? "【テスト送信】これは「練習相手」スペースからサイドチャットへの送信が届くかを確認するテストです。届いたら、テスト送信であることが分かる形で短く声をかけてください。"
 : null,
 `日時: ${dateLabel}`,
 session.memo? `曲名: 「${session.memo}」`: `曲名: 入力なし`,
 `楽器・形態: ${MODE_LABEL[session.mode]}`,
 `練習の形: ${shape.label}（演奏時間 約${Math.round(session.durationSec)}秒、最長連続 約${Math.round(session.longestStretchSec)}秒）`,
 observation? `音の流れ: ${observation}`: null,
+session.measureSummary? `記譜の小節: ${session.measureSummary}`: null,
 session.tempoBpm
 ? `テンポの目安: BPM ${Math.round(session.tempoBpm)}（近似）`
 : null,
@@ -125,15 +129,9 @@ const message = [
 options.test
 ? "「練習相手」スペースから、サイドチャットへの送信経路のテストです。"
 : "「練習相手」スペースで、ユーザーが「チャットで話す」ボタンを押し、練習の要約をサイドチャットで話したいと依頼しました。",
-"あなたの仕事は1つだけです: 下の「メインエージェントへの受け渡し文面」と「渡す内容」を、あなたの最終回答としてそのまま出力すること。最終回答はメインエージェントへの受け渡しとして届き、メインエージェントがサイドチャットへ転送します。あなた自身はどのアクションも呼ばないでください（到達確認のアクションも含みます）。過去の試行では、このバックグラウンドタスクには chat の一覧・閲覧しかなく送信できず、失敗確認をしてしまうと受け渡しが閉じて届かなくなります。試行は pending のまま残し、確認は転送したメインエージェントが行います。",
-[
-"メインエージェントへの受け渡し文面（最終回答にそのまま含めること）:",
-"練習相手スペースの要約をサイドチャットへ転送してください。",
-`サイドチャット chat_id: ${SIDE_CHAT_ID} の担当エージェントへ、下の「渡す内容」をそのまま渡して指示してください。指示文には「この要約をもとに、このサイドチャットでユーザーに短く声をかけて会話を始めてください。無言で作業を始めないでください」と明記すること。`,
-`転送できたら、このスペースの confirmChatShare アクションを attemptId: "${attemptId}"、delivered: true、detail: "main-forwarded" で呼び出してください。転送できなければ delivered: false、detail: 失敗の理由で呼び出してください。ユーザーはスペース画面で到達確認を待っています。`,
-].join("\n"),
+"あなたの仕事は、この要約をサイドチャットへ実際に届けることです。手順: (1) chatへ指示を送るツールがあれば、chat_id: " + SIDE_CHAT_ID + " へ下の「渡す内容」を渡し、このサイドチャットでユーザーに短く声をかけて会話を始めるよう指示してください。(2) そのツールがなければ（過去の試行ではchatは一覧・閲覧のみでした）、cron.add で即時実行の1回限りジョブを作ってください: id は \"practice-chat-share-\" + attemptId、mode: \"task\", enabled: true、predicted_connector_permissions: []、schedule: {kind: \"runonce\", at: 現在時刻の1分前（YYYY-MM-DDTHH:MM、過去時刻は即時実行されます）, timezone: \"Asia/Tokyo\", timing: \"exact\"}、delivery: [{chat_id: \"" + SIDE_CHAT_ID + "\"}]、body には「下の内容をもとに、このチャットでユーザーに短く声をかけて会話を始めてください。無言で作業を始めないでください」と「渡す内容」と「話し方の注意」をそのまま含めてください。ジョブの実行結果がこのサイドチャットへ配送されます。(3) どちらかで送れたら、このスペースの confirmChatShare アクションを attemptId: \"" + attemptId + "\"、delivered: true、detail: 使った経路（chat-instruction か cron-delivery）で呼び出してください。送れなければ delivered: false、detail: 失敗の理由で呼び出してください。最終回答だけでは届きません。必ず上記のどちらかを実行してください。",
 `渡す内容:\n${summary}`,
-"話し方の注意（渡す内容に含めてください）: 要約をそのまま貼り直すのではなく、隣で聴いていた相手として会話を始める。曲名があればその名前で呼ぶ。「通しで弾けたね」のような確認はスペースで済んでいるので、チャットで繰り返さない。通して弾いただけでは練習にはなっていないので、提案した次の一手（引っかかった部分を取り出す、片手ずつ確かめる、テンポを落とす、など）の感触を聞く、どこが引っかかったか聞くなど、練習に変える話から始める。音名の羅列を感想にしない。数字はマイク音から端末が読み取った近似で、正確な採譜ではない。間違えた箇所は断定しない。点数や採点はしない。練習で区切って止まる・間が空くのは普通なので、そこを指摘しない。記録の編集や削除はしない。",
+"話し方の注意（渡す内容に含めてください）: 要約をそのまま貼り直すのではなく、隣で聴いていた相手として会話を始める。曲名があればその名前で呼ぶ。「通しで弾けたね」のような確認はスペースで済んでいるので、チャットで繰り返さない。通して弾いただけでは練習にはなっていないので、提案した次の一手（引っかかった部分を取り出す、片手ずつ確かめる、テンポを落とす、など）の感触を聞く、どこが引っかかったか聞くなど、練習に変える話から始める。場所に触れるなら記譜の小節番号で言う（例:「第38小節あたり」）。「後半で高いほうへ上がっていくところ」のような番号のない場所の言い方だけで済ませず、小節番号の材料がない場所は推測して番号を作らない。音名の羅列を感想にしない。数字はマイク音から端末が読み取った近似で、正確な採譜ではない。間違えた箇所は断定しない。点数や採点はしない。練習で区切って止まる・間が空くのは普通なので、そこを指摘しない。記録の編集や削除はしない。",
 ].join("\n\n");
 return message;
 }

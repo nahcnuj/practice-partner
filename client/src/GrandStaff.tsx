@@ -37,12 +37,16 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { LiveState } from "./audio";
 import type {
-  NotationNote,
-  QuantizedOverlay,
-  StaffKind,
+NotationNote,
+QuantizedOverlay,
+StaffKind,
 } from "./notation";
 import { scorePxPerUnit } from "./notation";
 import { MUSIC_GLYPHS, TIME_SIG_DIGITS, type MusicGlyph } from "./glyphs";
+// Bar numbering is shared with the coaching words and the chat
+// handoff (server/src/measures.ts), so the number printed over a
+// bar is the number the words name for that place.
+import { barNumberAtBeat } from "../../server/src/measures";
 
 // Not a score: the dominant pitch flows right-to-left as a rounded bar,
 // karaoke-guide style, over a piano grand staff — treble staff above,
@@ -1330,23 +1334,6 @@ export function GrandStaff({
     };
     const traceY = (midi: number) =>
       quantized ? yForStep(diatonicStep(midi)) : yFor(midi);
-    // A trace sample joined to its neighbour at nearly the same
-    // pitch. In feedback an isolated sample is not drawn at all:
-    // a lone dot below the staff (a bass fragment, a harmonic
-    // blip) reads as a stray mark, not as the raw trace, which
-    // is the continuous line under the written notes.
-    const traceJoined = (index: number, midi: number): boolean => {
-      const point = points[index];
-      if (!point) return false;
-      const joins = (other: LiveState["history"][number] | undefined) =>
-        other != null &&
-        Math.abs(other.t - point.t) <= 0.15 &&
-        pointMidis(other).some(
-          (otherMidi) =>
-            Math.abs(otherMidi - midi) <= 1.2 && traceInRange(other.t, otherMidi),
-        );
-      return joins(points[index - 1]) || joins(points[index + 1]);
-    };
     // In feedback the raw trace is drawn only underneath a written
     // note in the same staff. Ringing pitch after a note's written
     // end — across a barline, into a rest, or a bass fragment under
@@ -1662,8 +1649,8 @@ export function GrandStaff({
         g.arc(x, traceY(midi), thickness / 2, 0, Math.PI * 2);
         g.fill();
       }
-      // In feedback an unjoined sample draws nothing (see
-      // traceJoined): no isolated dots at the frame edge.
+      // In feedback an unjoined sample draws nothing: no
+      // isolated dots at the frame edge.
       }
     }
     if (quantized) {
@@ -2784,6 +2771,50 @@ export function GrandStaff({
         eqX + eqW + staffSpace * 0.26,
         markY + 1,
       );
+      g.globalAlpha = 1;
+    }
+
+    if (compact && quantized?.beatsPerBar != null) {
+      // Bar numbers above the staff, one at the start of every
+      // complete bar, in the same counting the coaching words use
+      // (first complete bar = 1; a pickup before it is unnumbered,
+      // as engraved). Without them a place could only be called
+      // 「後半のあたり」 and the player could not find it in the
+      // score they were shown. The first bar at the very start is
+      // left unnumbered where the tempo mark sits, as in printed
+      // scores; the caption says counting starts there. Set
+      // boldly in the full text color, a clear step above the
+      // staff: at the old small, dim setting a number sat right
+      // in the pale trace band of a high passage (bar 38 of a
+      // through-play) and was easy to miss while looking for
+      // one's place. The surface-colored halo knocks the trace
+      // out behind the digits where a very high note's band
+      // still reaches them, so the number always reads first.
+      g.fillStyle = colors.text;
+      g.globalAlpha = 1;
+      g.font = `700 ${Math.max(12, Math.round(staffSpace * 0.85))}px Georgia, "Times New Roman", serif`;
+      g.textAlign = "left";
+      g.textBaseline = "middle";
+      const numberY = Math.max(12, trebleTopY - staffSpace * 1.25);
+      for (
+        let bar = quantized.firstDownbeatBeat;
+        bar < quantized.endBeat - 1e-6;
+        bar += quantized.beatsPerBar
+      ) {
+        if (bar <= 1e-6) continue; // bar 1 at the start: tempo mark's place
+        const x = xForBeat(bar) - barlineInsetFor(bar) + 3;
+        if (x < clefColumn || x > width - 8) continue;
+        const number = barNumberAtBeat(
+          bar,
+          quantized.beatsPerBar,
+          quantized.firstDownbeatBeat,
+        );
+        g.strokeStyle = colors.surface;
+        g.lineWidth = 3.5;
+        g.lineJoin = "round";
+        g.strokeText(`${number}`, x, numberY);
+        g.fillText(`${number}`, x, numberY);
+      }
       g.globalAlpha = 1;
     }
 

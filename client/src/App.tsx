@@ -14,6 +14,8 @@ type LiveState,
 } from "./audio";
 import { GrandStaff } from "./GrandStaff";
 import { quantizeNotes } from "./notation";
+import { analyzeRecordingUrl, type ReplayResult } from "./replay";
+import { summarizeMeasures } from "../../server/src/measures";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -178,6 +180,7 @@ export function App() {
     source: "mic" | "demo";
     saved: boolean;
     sessionId: number | null;
+    measureSummary: string | null;
   } | null>(null);
   const [pendingFeatures, setPendingFeatures] = useState<{
     features: FeatureSummary;
@@ -313,6 +316,7 @@ export function App() {
         source: args.source,
         saved: data.saved,
         sessionId: data.session?.id ?? null,
+        measureSummary: data.measureSummary,
       });
       setPendingFeatures(null);
       chatShare.reset();
@@ -504,7 +508,16 @@ export function App() {
           window.AudioContext ??
           (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
         if (!AudioCtor) throw new Error("no-audio-context");
-        const ctx = new AudioCtor();
+        // Listen at 48 kHz where the browser allows it: the
+        // detector is tuned and tested at that rate, and at a
+        // device-default 44.1 kHz the same playing can read at a
+        // different tempo, which would move every measure number.
+        let ctx: AudioContext;
+        try {
+          ctx = new AudioCtor({ sampleRate: 48000 });
+        } catch {
+          ctx = new AudioCtor();
+        }
         audioCtxRef.current = ctx;
         await ctx.resume();
 
@@ -702,7 +715,7 @@ export function App() {
                 ? `拍子記号と小節線は ${quantized.beatsPerBar}/4 拍子の推定。`
                 : `拍子の手がかりは弱かったので、よくある ${quantized.beatsPerBar}/4 として区切って書いた目安だよ。`
               : "拍子を読み取れなかったので、小節線は書いていないよ。"
-          }音がない側の譜表にも休符を書いてあるよ。薄い色の線は検出した音の高さそのままだよ。横にスクロールして全体を辿れるよ。`
+          }${quantized.beatsPerBar != null ? "小節番号は譜表の上に書いてあるよ（最初の完全な小節が第1小節で、弱起には番号を付けていないよ）。" : ""}音がない側の譜表にも休符を書いてあるよ。薄い色の線は検出した音の高さそのままだよ。横にスクロールして全体を辿れるよ。`
         : "テンポを推定できなかったので、音符の重ね表示はしていないよ。横にスクロールして全体を辿れるよ。"
       : null;
 
@@ -1063,6 +1076,12 @@ export function App() {
                       {result.features.pitchContour}
                     </p>
                   )}
+                  {result.measureSummary && (
+                    <p className="mb-3 text-sm leading-relaxed text-[var(--dim)]">
+                      <span className="font-medium">記譜の小節　</span>
+                      {result.measureSummary}
+                    </p>
+                  )}
                   <p className="font-voice leading-relaxed">{result.feedback.heard}</p>
                   <div className="mt-2 rounded-2xl bg-[var(--accent-soft)] px-4 py-2">
                     <p className="text-xs font-medium tracking-wide text-[var(--dim)]">次の一手</p>
@@ -1109,6 +1128,7 @@ export function App() {
                         {currentRecording && (
                           <RecordingControls
                             recording={currentRecording}
+                            mode={mode}
                             onChanged={invalidate}
                           />
                         )}
@@ -1443,17 +1463,100 @@ export function App() {
   );
 }
 
-// Playback / download / delete for one debug recording. Deleting
-// is two-step so a stray tap cannot erase the debug audio.
+// Playback / download / delete for one debug recording, plus
+// re-analysis: the recording is replayed through the listening
+// engine on-device and its written score (bar numbers included)
+// is shown again, so a past session's notation can be looked at
+// and a place named by bar number. Deleting is two-step so a
+// stray tap cannot erase the debug audio.
 function RecordingControls({
   recording,
+  mode,
   onChanged,
 }: {
   recording: Recording;
+  mode?: Mode;
   onChanged: () => Promise<unknown>;
 }) {
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [analysis, setAnalysis] = useState<ReplayResult | null>(null);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [analyzeProgress, setAnalyzeProgress] = useState(0);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [filledSummary, setFilledSummary] = useState<string | null>(null);
+
+  const runAnalysis = async () => {
+    if (analyzing) return;
+    setAnalyzing(true);
+    setAnalyzeProgress(0);
+    setAnalysisError(null);
+    try {
+      const result = await analyzeRecordingUrl(
+        recording.url,
+        {
+          polyphonic: mode !== "voice",
+          touchReject: mode !== "band",
+        },
+        setAnalyzeProgress,
+      );
+      setAnalysis(result);
+      // A session saved before measure summaries existed gains
+      // one from this re-analysis, so its record and any chat
+      // handoff can name places by bar number from now on.
+      if (recording.sessionId != null) {
+        try {
+          const filled = await api.fillMeasureSummary({
+            id: recording.sessionId,
+            features: result.features,
+          });
+          if (filled.measureSummary) setFilledSummary(filled.measureSummary);
+          if (filled.updated) await onChanged();
+        } catch {
+          // The score on screen is the point; filling the record
+          // can be retried by analysing again.
+        }
+      }
+    } catch {
+      setAnalysisError(
+        "この録音をこの端末で再解析できなかった。音声の形式を読み取れなかったみたい。",
+      );
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
+  const analysisQuantized = useMemo(
+    () => (analysis ? quantizeNotes(analysis.features) : null),
+    [analysis],
+  );
+  const analysisSummary = useMemo(
+    () =>
+      analysis
+        ? summarizeMeasures({
+            notes: analysis.features.notes,
+            tempoBpm: analysis.features.tempoBpm,
+            meter: analysis.features.meter,
+          })
+        : null,
+    [analysis],
+  );
+  const analysisLive: LiveState | null = analysis
+    ? {
+        elapsedSec: analysis.features.durationSec,
+        level: 0,
+        sounding: false,
+        onsetCount: analysis.features.onsetCount,
+        pauseCount: 0,
+        noteLabel: null,
+        midi: null,
+        midis: [],
+        history: analysis.history,
+        segmentSec: 0,
+        segmentOnsetCount: 0,
+        silenceSec: 0,
+      }
+    : null;
   const deleteRecording = useMutation({
     mutationFn: () => api.deleteRecording({ id: recording.id }),
     onSuccess: async () => {
@@ -1511,6 +1614,18 @@ function RecordingControls({
           </a>
           <button
             type="button"
+            disabled={analyzing}
+            onClick={() => void runAnalysis()}
+            className="min-h-11 rounded-full bg-[var(--accent-soft)] px-5 text-sm font-medium text-[var(--text)] disabled:opacity-60"
+          >
+            {analyzing
+              ? `録音を再解析してる…${Math.round(analyzeProgress * 100)}%`
+              : analysis
+                ? "もう一度、録音から記譜を見る"
+                : "録音から記譜を見る"}
+          </button>
+          <button
+            type="button"
             onClick={() => setConfirmingDelete(true)}
             className="min-h-11 rounded-full bg-[var(--surface)] px-5 text-sm text-[var(--dim)]"
           >
@@ -1522,6 +1637,48 @@ function RecordingControls({
         <p className="mt-2 text-sm text-red-700" aria-live="polite">
           {error}
         </p>
+      )}
+      {analysisError && (
+        <p className="mt-2 text-sm text-red-700" aria-live="polite">
+          {analysisError}
+        </p>
+      )}
+      {analysis && (
+        <div className="mt-3">
+          <p className="text-xs font-medium tracking-wide text-[var(--dim)]">
+            録音を再解析した記譜（推定）
+          </p>
+          {(filledSummary ?? analysisSummary?.text) && (
+            <p className="mt-1 text-sm leading-relaxed">
+              <span className="font-medium text-[var(--dim)]">記譜の小節　</span>
+              {filledSummary ?? analysisSummary?.text}
+            </p>
+          )}
+          <GrandStaff
+            staffGapSteps={0}
+            live={analysisLive}
+            active={false}
+            compact
+            quantized={analysisQuantized}
+            caption={
+              analysisQuantized && analysis.features.tempoBpm != null
+                ? `楽譜は推定テンポ BPM ${Math.round(analysis.features.tempoBpm)} の拍に合わせて書いた目安だよ。${
+                    analysisQuantized.beatsPerBar != null
+                      ? `小節番号は譜表の上に書いてあるよ（最初の完全な小節が第1小節で、弱起には番号を付けていないよ）。`
+                      : "拍子を読み取れなかったので、小節線は書いていないよ。"
+                  }横にスクロールして全体を辿れるよ。`
+                : "テンポを推定できなかったので、音符の重ね表示はしていないよ。"
+            }
+            noteLabel={null}
+            placeholder={null}
+          />
+          {analysis.features.pitchContour && (
+            <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">
+              <span className="font-medium">音程の流れ　</span>
+              {analysis.features.pitchContour}
+            </p>
+          )}
+        </div>
       )}
     </div>
   );
@@ -1586,6 +1743,12 @@ function SessionCard({
           {session.pitchContour}
         </p>
       )}
+      {session.measureSummary && (
+        <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">
+          <span className="font-medium">記譜の小節　</span>
+          {session.measureSummary}
+        </p>
+      )}
       <p className="font-voice mt-3 leading-loose">{session.heard}</p>
       <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">
         次の一手：<span className="text-[var(--text)]">{session.nextStep}</span>
@@ -1596,7 +1759,7 @@ function SessionCard({
           <p className="text-xs font-medium tracking-wide text-[var(--dim)]">
             デバッグ録音（この練習の音）
           </p>
-          <RecordingControls recording={recording} onChanged={onChanged} />
+          <RecordingControls recording={recording} mode={session.mode} onChanged={onChanged} />
         </div>
       )}
 

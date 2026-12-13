@@ -11,17 +11,18 @@ import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk"
 import { desc, eq } from "drizzle-orm";
 import * as schema from "./schema";
 import {
-  buildCoachPrompt,
-  fallbackFeedback,
-  type PreviousPractice,
+buildCoachPrompt,
+fallbackFeedback,
+type PreviousPractice,
 } from "./coaching";
+import { summarizeMeasures } from "./measures";
 import {
-  confirmChatShare as confirmShareAttempt,
-  resolveShareStatus,
-  startChatShare,
-  type ShareAttempt,
-  type ShareStore,
-  type TaskLifecycle,
+confirmChatShare as confirmShareAttempt,
+resolveShareStatus,
+startChatShare,
+type ShareAttempt,
+type ShareStore,
+type TaskLifecycle,
 } from "./chat-share";
 
 const modeSchema = z.enum(["piano", "band", "voice", "other"]);
@@ -39,7 +40,11 @@ const featuresSchema = z.object({
   dynamicsCv: z.number().min(0).max(5).nullable(),
   firstSoundDelaySec: z.number().min(0).max(60 * 60),
   pitchContour: z.string().trim().max(600).nullable().default(null),
-  // Per-note estimates for the feedback staff overlay; not stored.
+  // Per-note estimates for the feedback staff overlay and the
+  // measure landmarks in the coaching words; the notes themselves
+  // are not stored, only the landmark summary derived from them.
+  // The limit matches SCORE_NOTE_LIMIT in client/src/audio.ts: a
+  // smaller one cut the opening bars off a 97-second through-play.
   notes: z
     .array(
       z.object({
@@ -48,7 +53,7 @@ const featuresSchema = z.object({
         dur: z.number().min(0).max(60),
       }),
     )
-    .max(200)
+    .max(960)
     .default([]),
   meter: z
     .object({
@@ -84,6 +89,7 @@ const sessionShape = z.object({
   highRatio: z.number(),
   tempoBpm: z.number().nullable(),
   pitchContour: z.string().nullable(),
+  measureSummary: z.string().nullable(),
   heard: z.string(),
   nextStep: z.string(),
   closing: z.string(),
@@ -104,6 +110,7 @@ function toSession(row: typeof schema.sessions.$inferSelect) {
     highRatio: row.highRatio,
     tempoBpm: row.tempoBpm,
     pitchContour: row.pitchContour,
+    measureSummary: row.measureSummary,
     heard: row.heard,
     nextStep: row.nextStep,
     closing: row.closing,
@@ -123,16 +130,27 @@ async function coach(
   previous: PreviousPractice | null,
   midPractice = false,
 ): Promise<Feedback> {
+  // Count the notation's measures from the same notes/tempo/meter
+  // the score is written from, and hand them to the words, so a
+  // place can be named 「第○小節」 (measures.ts).
+  const withMeasures = {
+    ...f,
+    measures: summarizeMeasures({
+      notes: f.notes,
+      tempoBpm: f.tempoBpm,
+      meter: f.meter,
+    }),
+  };
   try {
     return await ctx.inference.complete(
-      buildCoachPrompt(mode, memo, f, previous, midPractice),
+      buildCoachPrompt(mode, memo, withMeasures, previous, midPractice),
       {
         schema: feedbackSchema,
         timeout_secs: 60,
       },
     );
   } catch {
-    return fallbackFeedback(mode, memo, f, previous, midPractice);
+    return fallbackFeedback(mode, memo, withMeasures, previous, midPractice);
   }
 }
 
@@ -288,6 +306,10 @@ export const Actions = {
       feedback: feedbackSchema,
       saved: z.boolean(),
       session: sessionShape.nullable(),
+      // Measure landmarks in words, also for a demo run that is
+      // not stored, so the result screen can name the mountain's
+      // bar even when the coaching words are phrased loosely.
+      measureSummary: z.string().nullable(),
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
@@ -318,7 +340,17 @@ export const Actions = {
       const feedback = await coach(ctx, args.mode, memo, args.features, previous);
 
       if (args.source === "demo") {
-        return { feedback, saved: false, session: null };
+        return {
+          feedback,
+          saved: false,
+          session: null,
+          measureSummary:
+            summarizeMeasures({
+              notes: args.features.notes,
+              tempoBpm: args.features.tempoBpm,
+              meter: args.features.meter,
+            })?.text ?? null,
+        };
       }
 
       const f = args.features;
@@ -336,6 +368,12 @@ export const Actions = {
           highRatio: f.highRatio,
           tempoBpm: f.tempoBpm,
           pitchContour: f.pitchContour,
+          measureSummary:
+            summarizeMeasures({
+              notes: f.notes,
+              tempoBpm: f.tempoBpm,
+              meter: f.meter,
+            })?.text ?? null,
           intervalCv: f.intervalCv,
           heard: feedback.heard,
           nextStep: feedback.nextStep,
@@ -343,7 +381,12 @@ export const Actions = {
         })
         .returning();
       ctx.invalidateQueries();
-      return { feedback, saved: true, session: inserted ? toSession(inserted) : null };
+      return {
+        feedback,
+        saved: true,
+        session: inserted ? toSession(inserted) : null,
+        measureSummary: inserted?.measureSummary ?? null,
+      };
     },
   }),
 
@@ -507,6 +550,52 @@ export const Actions = {
         .where(eq(schema.sessions.id, args.id));
       ctx.invalidateQueries();
       return { ok: true };
+    },
+  }),
+
+  // A session saved before measure summaries existed gains one
+  // when its debug recording is re-analysed in the records tab:
+  // the client sends the re-derived summary, the server counts
+  // the measures itself (never trusting a client-written text),
+  // and only fills a missing summary — a summary counted at
+  // finish time from the live session is never overwritten by a
+  // later re-analysis, whose tempo/meter reading can differ a
+  // little from the original.
+  fillMeasureSummary: defineAction({
+    description:
+      "Counts measure landmarks from a re-analysed recording summary and fills them into a past session that has none yet.",
+    request: z.object({
+      id: z.number().int().positive(),
+      features: featuresSchema,
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      measureSummary: z.string().nullable(),
+      updated: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [row] = await db
+        .select()
+        .from(schema.sessions)
+        .where(eq(schema.sessions.id, args.id))
+        .limit(1);
+      if (!row) return { ok: false, measureSummary: null, updated: false };
+      if (row.measureSummary) {
+        return { ok: true, measureSummary: row.measureSummary, updated: false };
+      }
+      const summary = summarizeMeasures({
+        notes: args.features.notes,
+        tempoBpm: args.features.tempoBpm,
+        meter: args.features.meter,
+      });
+      if (!summary) return { ok: true, measureSummary: null, updated: false };
+      await db
+        .update(schema.sessions)
+        .set({ measureSummary: summary.text })
+        .where(eq(schema.sessions.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true, measureSummary: summary.text, updated: true };
     },
   }),
 

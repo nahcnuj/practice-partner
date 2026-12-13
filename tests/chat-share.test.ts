@@ -30,6 +30,7 @@ durationSec: 97,
 longestStretchSec: 92,
 tempoBpm: 96,
 pitchContour: "右手: レ5→ド♯5…、左手: ファ♯3→レ3…（近似）",
+measureSummary: "記譜の推定では全39小節（4/4拍子）。高いほうへ上がる山は第38小節あたりで、最後は第39小節。",
 heard: "「小さな世界」、通しで弾けたね。",
 nextStep: "次は引っかかった数小節だけ取り出して、片手ずつ確かめてみようか。",
 createdAt: new Date("2026-12-13T06:30:00Z"),
@@ -72,11 +73,12 @@ expect(message).toContain(`chat_id: ${SIDE_CHAT_ID}`);
 expect(message).toContain("サイドチャット");
 });
 
-test("relay agent calls no actions; final answer is the handoff", () => {
-expect(message).toContain("あなた自身はどのアクションも呼ばない");
+test("relay agent delivers via chat instruction or cron delivery, then confirms", () => {
+expect(message).toContain("cron.add");
+expect(message).toContain("最終回答だけでは届きません");
 expect(message).toContain("");
 expect(message).toContain('attemptId: "share-42-1-r1"');
-expect(message).toContain('detail: "main-forwarded"');
+expect(message).toContain('detail: 使った経路');
 });
 
 test("summary leads with title and shape, not note names", () => {
@@ -84,6 +86,13 @@ expect(message).toContain("曲名: 「小さな世界」");
 expect(message).toContain("練習の形: 通しで弾いた");
 expect(message).not.toContain("レ5");
 expect(message).not.toContain("→");
+});
+
+test("summary carries the measure counting, and places are named by bar", () => {
+expect(message).toContain("記譜の小節: 記譜の推定では全39小節");
+expect(message).toContain("第38小節");
+expect(message).toContain("場所に触れるなら記譜の小節番号で言う");
+expect(message).toContain("推測して番号を作らない");
 });
 
 test("chat does not repeat the Space's confirmation", () => {

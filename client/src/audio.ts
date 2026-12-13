@@ -2,6 +2,16 @@
 // (onsets, pauses, register balance, pulse) plus a live stream of plain
 // words. Audio itself is never recorded or sent anywhere.
 
+// How many detected notes a summary carries for the written score
+// and the measure landmarks. This was 160, which silently cut the
+// opening off a 97-second two-handed through-play (「小さな世界」,
+// 2026-12-13): the score started about 34 seconds into the piece,
+// so its first bar was not the piece's first bar and no measure
+// number in it could be counted from the start. 960 notes is
+// roughly seven minutes of two-handed playing; the server schema
+// in server/src/actions.ts accepts the same number.
+export const SCORE_NOTE_LIMIT = 960;
+
 export interface FeatureSummary {
   durationSec: number;
   onsetCount: number;
@@ -1198,6 +1208,8 @@ export class ListeningEngine {
   private onUpdate: (state: LiveState) => void;
 
   private raf = 0;
+  private requestFrame: (cb: () => void) => number;
+  private cancelFrame: (id: number) => void;
   private startedAt = 0;
   private lastUpdateAt = 0;
   private eventSeq = 0;
@@ -1296,10 +1308,22 @@ export class ListeningEngine {
     clock: () => number,
     onEvent: (event: ListenEvent) => void,
     onUpdate: (state: LiveState) => void,
-    options: { polyphonic?: boolean; touchReject?: boolean } = {},
+    options: {
+      polyphonic?: boolean;
+      touchReject?: boolean;
+      // Frame scheduler, injectable so a saved recording can be
+      // replayed frame by frame offline (replay.ts) instead of
+      // in real time. Defaults to the browser's animation frame.
+      requestFrame?: (cb: () => void) => number;
+      cancelFrame?: (id: number) => void;
+    } = {},
   ) {
     this.polyphonic = options.polyphonic ?? true;
     this.touchReject = options.touchReject ?? true;
+    this.requestFrame =
+      options.requestFrame ?? ((cb) => requestAnimationFrame(cb));
+    this.cancelFrame =
+      options.cancelFrame ?? ((id) => cancelAnimationFrame(id));
     this.analyser = analyser;
     this.sampleRate = sampleRate;
     // The audio clock, not the wall clock: it tracks the sound itself.
@@ -1314,14 +1338,14 @@ export class ListeningEngine {
   start() {
     this.startedAt = this.clock();
     const loop = () => {
-      this.raf = requestAnimationFrame(loop);
+      this.raf = this.requestFrame(loop);
       this.frame();
     };
     loop();
   }
 
   stop(): FeatureSummary {
-    cancelAnimationFrame(this.raf);
+    this.cancelFrame(this.raf);
     this.flushPendingOnsets();
     const now = this.now();
     const first = this.firstSoundAt;
@@ -1364,7 +1388,7 @@ export class ListeningEngine {
       dynamicsCv: coefficientOfVariation(usePulse ? pulse.peaks : this.onsetPeaks),
       firstSoundDelaySec: Math.min(first ?? 0, 60 * 60),
       pitchContour: describeContour(noteEvents),
-      notes: noteEvents.slice(-160).map((n) => ({ midi: n.midi, start: n.start, dur: n.dur })),
+      notes: noteEvents.slice(-SCORE_NOTE_LIMIT).map((n) => ({ midi: n.midi, start: n.start, dur: n.dur })),
       meter: usePulse
         ? estimateMeter(pulse.times, pulse.peaks, tempoBpm)
         : estimateMeter(this.onsetTimes, this.onsetPeaks, tempoBpm),
@@ -1457,7 +1481,7 @@ export class ListeningEngine {
       dynamicsCv: coefficientOfVariation(usePulse ? pulse.peaks : peaks),
       firstSoundDelaySec: Math.min(firstSoundDelaySec, 60 * 60),
       pitchContour,
-      notes: noteEvents.slice(-160).map((n) => ({ midi: n.midi, start: n.start, dur: n.dur })),
+      notes: noteEvents.slice(-SCORE_NOTE_LIMIT).map((n) => ({ midi: n.midi, start: n.start, dur: n.dur })),
       meter: usePulse
         ? estimateMeter(pulse.times, pulse.peaks, tempoBpm)
         : estimateMeter(segOnsets, peaks, tempoBpm),
