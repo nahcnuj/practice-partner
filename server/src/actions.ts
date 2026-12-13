@@ -562,12 +562,157 @@ export const Actions = {
   }),
 
   deleteSession: defineAction({
-    description: "Deletes one past practice session record.",
+    description: "Deletes one past practice session record and its debug recording, if any.",
     request: z.object({ id: z.number().int().positive() }),
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
+      const linked = await db
+        .select()
+        .from(schema.recordings)
+        .where(eq(schema.recordings.sessionId, args.id));
+      for (const recording of linked) {
+        await ctx.blobs.delete(recording.blobKey).catch(() => undefined);
+      }
+      await db
+        .delete(schema.recordings)
+        .where(eq(schema.recordings.sessionId, args.id));
       await db.delete(schema.sessions).where(eq(schema.sessions.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  // Debug recording: only ever called when the user left the
+  // visible debug-recording toggle on. The audio is stored as a
+  // blob linked to the practice session it belongs to, so a
+  // detection miss can be checked against what was actually played.
+  saveRecording: defineAction({
+    description:
+      "Stores one debug recording of a practice session's microphone audio, linked to its session record when there is one.",
+    request: z.object({
+      sessionId: z.number().int().positive().nullable().default(null),
+      dataBase64: z.string().min(1).max(24_000_000),
+      mimeType: z.string().trim().min(1).max(80),
+      durationSec: z.number().min(0).max(60 * 60 * 3),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      recording: z
+        .object({
+          id: z.number(),
+          sessionId: z.number().nullable(),
+          mimeType: z.string(),
+          sizeBytes: z.number(),
+          durationSec: z.number(),
+          createdAt: z.string(),
+          url: z.string(),
+        })
+        .nullable(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      if (!args.mimeType.startsWith("audio/")) {
+        return { ok: false, recording: null, error: "音声ファイルではないみたい。" };
+      }
+      const binary = atob(args.dataBase64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      const ext = args.mimeType.includes("mp4")
+        ? "m4a"
+        : args.mimeType.includes("ogg")
+          ? "ogg"
+          : "webm";
+      const blobKey = `debug-recordings/${Date.now()}-${Math.random()
+        .toString(36)
+        .slice(2, 10)}.${ext}`;
+      await ctx.blobs.put(blobKey, bytes, { contentType: args.mimeType });
+      const db = ctx.db<typeof schema>();
+      const [inserted] = await db
+        .insert(schema.recordings)
+        .values({
+          sessionId: args.sessionId,
+          blobKey,
+          mimeType: args.mimeType,
+          sizeBytes: bytes.length,
+          durationSec: args.durationSec,
+        })
+        .returning();
+      ctx.invalidateQueries();
+      if (!inserted) return { ok: false, recording: null, error: "録音を保存できなかった。" };
+      return {
+        ok: true,
+        recording: {
+          id: inserted.id,
+          sessionId: inserted.sessionId,
+          mimeType: inserted.mimeType,
+          sizeBytes: inserted.sizeBytes,
+          durationSec: inserted.durationSec,
+          createdAt: inserted.createdAt.toISOString(),
+          url: await ctx.blobs.getUrl(blobKey),
+        },
+        error: null,
+      };
+    },
+  }),
+
+  listRecordings: defineAction({
+    description:
+      "Lists saved debug recordings with playback URLs, newest first, each linked to its practice session when there is one.",
+    request: z.object({
+      limit: z.number().int().positive().max(100).default(50),
+    }),
+    response: z.object({
+      recordings: z.array(
+        z.object({
+          id: z.number(),
+          sessionId: z.number().nullable(),
+          mimeType: z.string(),
+          sizeBytes: z.number(),
+          durationSec: z.number(),
+          createdAt: z.string(),
+          url: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.recordings)
+        .orderBy(desc(schema.recordings.id))
+        .limit(args.limit);
+      const recordings = [];
+      for (const row of rows) {
+        recordings.push({
+          id: row.id,
+          sessionId: row.sessionId,
+          mimeType: row.mimeType,
+          sizeBytes: row.sizeBytes,
+          durationSec: row.durationSec,
+          createdAt: row.createdAt.toISOString(),
+          url: await ctx.blobs.getUrl(row.blobKey),
+        });
+      }
+      return { recordings };
+    },
+  }),
+
+  deleteRecording: defineAction({
+    description: "Deletes one debug recording's audio and its metadata row.",
+    request: z.object({ id: z.number().int().positive() }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [row] = await db
+        .select()
+        .from(schema.recordings)
+        .where(eq(schema.recordings.id, args.id))
+        .limit(1);
+      if (row) {
+        await ctx.blobs.delete(row.blobKey).catch(() => undefined);
+        await db.delete(schema.recordings).where(eq(schema.recordings.id, args.id));
+      }
       ctx.invalidateQueries();
       return { ok: true };
     },

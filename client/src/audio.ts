@@ -575,7 +575,11 @@ export function yinPitch(buf: Float32Array, sampleRate: number): number | null {
   let rms = 0;
   for (let i = 0; i < size; i++) rms += (buf[i] ?? 0) ** 2;
   rms = Math.sqrt(rms / size);
-  if (rms < 0.008) return null;
+  // Very quiet playing through a small speaker can sit near the room
+  // noise in absolute level; the periodicity test below (a deep CMND
+  // dip) is what separates a faint tone from noise, so the absolute
+  // gate stays low and lets it decide.
+  if (rms < 0.0022) return null;
 
   // Detection range matches the display: a full octave beyond the
   // grand staff on each side (G1 ≈ 49Hz to F6 ≈ 1397Hz), with margin.
@@ -814,6 +818,46 @@ export function detectPolyphonicNotes(
     }
   };
 
+  // Local background magnitude around a frequency, from the
+  // untouched spectra: the median of the sidebands either side of
+  // the peak. A real note's fundamental and harmonics stand well
+  // above their local background even when the note is very quiet;
+  // touch noise (a key thud, a fingertip rustle, a screen tap) is
+  // broadband, so its spectrum is roughly level and no candidate
+  // frequency stands above its surroundings. This is what lets the
+  // absolute floors below drop for quiet speaker playing without
+  // letting broadband transients in as notes.
+  const originals: Residual[] = [
+    { data: shortMag, binHz: sampleRate / (shortMag.length * 2) },
+  ];
+  if (longMag) {
+    originals.push({ data: longMag, binHz: sampleRate / (longMag.length * 2) });
+  }
+  const backgroundCache = new Map<number, number>();
+  const backgroundAt = (freq: number): number => {
+    const key = Math.round(freq);
+    const cached = backgroundCache.get(key);
+    if (cached != null) return cached;
+    const source =
+      freq < 220 && originals[1] ? originals[1] : (originals[0] as Residual);
+    const samples: number[] = [];
+    for (const [loRatio, hiRatio] of [
+      [0.78, 0.92],
+      [1.09, 1.28],
+    ] as const) {
+      for (let i = 0; i < 10; i++) {
+        const ratio = loRatio * Math.pow(hiRatio / loRatio, i / 9);
+        const bin = Math.round((freq * ratio) / source.binHz);
+        if (bin >= 1 && bin < source.data.length) {
+          samples.push(source.data[bin] ?? 0);
+        }
+      }
+    }
+    const background = median(samples) ?? 0;
+    backgroundCache.set(key, background);
+    return background;
+  };
+
   const notes: PolyphonicNote[] = [];
   let firstScore = 0;
   for (let iter = 0; iter < 8; iter++) {
@@ -822,27 +866,53 @@ export function detectPolyphonicNotes(
       if (notes.some((note) => note.midi === midi)) continue;
       const freq = freqOfMidi(midi);
       const fund = magAt(freq);
-      if (fund < 0.008) continue;
+      if (fund < 0.003) continue;
+      // The fundamental must stand above its local background.
+      // Broadband touch noise fails this at any loudness; a faint
+      // real note passes it however quiet it is, as long as it is
+      // audible above the room at all.
+      const background = backgroundAt(freq);
+      if (fund < background * 1.9 && fund < 0.035) continue;
       // Leakage beside an accepted note is not a neighbour note
       // unless its fundamental is comparable to that note's.
       if (notes.some((note) => Math.abs(note.midi - midi) === 1 && fund < note.amp * 0.4)) {
         continue;
       }
       let score = 0;
+      let harmonicSupport = 0;
       for (let h = 1; h <= 8; h++) {
         if (freq * h > 6500) break;
-        score += (POLY_WEIGHTS[h - 1] ?? 0) * magAt(freq * h);
+        const mag = magAt(freq * h);
+        score += (POLY_WEIGHTS[h - 1] ?? 0) * mag;
+        // A played note (piano, voice, guitar) has harmonics that
+        // also stand above their background. A touch thud is a
+        // lone low resonance with a click on top: its "harmonics"
+        // are just the click's flat spectrum.
+        if (
+          h >= 2 &&
+          h <= 4 &&
+          mag >= Math.max(backgroundAt(freq * h) * 1.7, fund * 0.06)
+        ) {
+          harmonicSupport += 1;
+        }
       }
       // The fundamental must carry a real share of the score: a
       // candidate whose own fundamental is only leakage scores
       // mostly through harmonics it does not own.
       if (fund < score * 0.22) continue;
+      // And the harmonics must carry some of it too, unless the
+      // fundamental towers over its background (a near-pure tone).
+      // A lone resonance with no harmonic structure is a thud.
+      const peaky = fund >= background * 4.5;
+      if (!peaky && (harmonicSupport === 0 || (score - fund) / score < 0.1)) {
+        continue;
+      }
       if (!best || score > best.score) best = { midi, amp: fund, score };
     }
     if (!best) break;
     if (iter === 0) firstScore = best.score;
-    const ampFloor = Math.max(0.012, (notes[0]?.amp ?? best.amp) * 0.07);
-    if (best.amp < ampFloor || best.score < firstScore * 0.09) break;
+    const ampFloor = Math.max(0.0038, (notes[0]?.amp ?? best.amp) * 0.055);
+    if (best.amp < ampFloor || best.score < firstScore * 0.07) break;
     notes.push({ midi: best.midi, amp: best.amp });
     const freq = freqOfMidi(best.midi);
     for (let h = 1; h <= 8; h++) {
@@ -995,11 +1065,27 @@ export class ListeningEngine {
   private timeData: Float32Array;
   private freqData: Float32Array;
 
-  private noiseFloor = 0.004;
+  private noiseFloor = 0.0016;
   private rmsAvg = 0;
   private levelPeak = 0;
   private sounding = false;
   private silenceSince: number | null = null;
+  // Touch-noise rejection: a key thud, a fingertip rustle, or a tap
+  // on the screen is a short broadband burst — spectrally flat, with
+  // no harmonic peaks standing over the background — while a played
+  // note, however quiet through a small speaker, is a set of
+  // harmonic peaks that sustains. The engine therefore judges
+  // "sounding" by tonality (spectral flatness + peak crest), not by
+  // loudness alone, and holds each energy onset as pending until
+  // tonal sustain (or a newly detected note) confirms it. A burst
+  // that dies within ~0.3s without tonal sustain is dropped, never
+  // counted as an onset, a note, or the start of the session.
+  // Relaxed for band practice, where drums and other percussive
+  // sounds are the music, not noise.
+  private touchReject: boolean;
+  private lastTonalAt = -10;
+  private candidateSince: number | null = null;
+  private spectrumPowers: Float64Array;
 
   private firstSoundAt: number | null = null;
   private lastSoundAt: number | null = null;
@@ -1011,8 +1097,16 @@ export class ListeningEngine {
 
   private onsetTimes: number[] = [];
   private onsetPeaks: number[] = [];
-  private pendingPeakUntil = 0;
-  private pendingPeak = 0;
+  // Energy onsets awaiting tonal confirmation (see touchReject).
+  private pendingOnsets: {
+    t: number;
+    peak: number;
+    preRms: number;
+    lowShare: number;
+    highShare: number;
+    noiseAtStart: boolean;
+  }[] = [];
+  private pendingHistoryOnsetT: number | null = null;
 
   private bandLow = 0;
   private bandMid = 0;
@@ -1054,6 +1148,7 @@ export class ListeningEngine {
   private lastPolyAt = -10;
   private currentPoly: PolyphonicNote[] = [];
   private polyAt = -10;
+  private lastPolyNotes: PolyphonicNote[] = [];
 
   constructor(
     analyser: AnalyserNode,
@@ -1061,9 +1156,10 @@ export class ListeningEngine {
     clock: () => number,
     onEvent: (event: ListenEvent) => void,
     onUpdate: (state: LiveState) => void,
-    options: { polyphonic?: boolean } = {},
+    options: { polyphonic?: boolean; touchReject?: boolean } = {},
   ) {
     this.polyphonic = options.polyphonic ?? true;
+    this.touchReject = options.touchReject ?? true;
     this.analyser = analyser;
     this.sampleRate = sampleRate;
     // The audio clock, not the wall clock: it tracks the sound itself.
@@ -1072,6 +1168,7 @@ export class ListeningEngine {
     this.onUpdate = onUpdate;
     this.timeData = new Float32Array(analyser.fftSize);
     this.freqData = new Float32Array(analyser.frequencyBinCount);
+    this.spectrumPowers = new Float64Array(analyser.frequencyBinCount);
   }
 
   start() {
@@ -1085,6 +1182,7 @@ export class ListeningEngine {
 
   stop(): FeatureSummary {
     cancelAnimationFrame(this.raf);
+    this.flushPendingOnsets();
     const now = this.now();
     const first = this.firstSoundAt;
     const last = this.lastSoundAt;
@@ -1139,12 +1237,20 @@ export class ListeningEngine {
    * Returns null when there is not enough sound yet to say anything honest.
    */
   takeSegment(): FeatureSummary | null {
+    this.flushPendingOnsets();
     const segOnsets = this.onsetTimes.slice(this.segmentOnsetStartIdx);
     const first = segOnsets[0];
-    if (first == null || segOnsets.length < 4) return null;
+    // A short, quiet test — a few notes through a small speaker —
+    // is already worth words: three confirmed onsets over ~3s, or
+    // four detected notes even if some attacks were too soft to
+    // register as onsets.
+    const earlyNotes = this.noteEventsBetween(this.segmentStartAt, this.now());
+    if (first == null || (segOnsets.length < 3 && earlyNotes.length < 4)) {
+      return null;
+    }
     const last = this.lastSoundAt ?? segOnsets[segOnsets.length - 1] ?? first;
     const durationSec = last - first;
-    if (durationSec < 4) return null;
+    if (durationSec < 3 && earlyNotes.length < 4) return null;
 
     const intervals: number[] = [];
     for (let i = 1; i < segOnsets.length; i++) {
@@ -1183,7 +1289,7 @@ export class ListeningEngine {
       this.segmentOnsetStartIdx + segOnsets.length,
     );
     const firstSoundDelaySec = Math.max(0, first - this.segmentStartAt);
-    const noteEvents = this.noteEventsBetween(this.segmentStartAt, this.now());
+    const noteEvents = earlyNotes;
     const pitchContour = describeContour(noteEvents);
     const pulse = pulseFromNotes(noteEvents, this.history);
     const usePulse = pulse.times.length >= 9;
@@ -1227,6 +1333,120 @@ export class ListeningEngine {
     this.onEvent({ id: this.eventSeq, atSec: this.now(), text, kind });
   }
 
+  // A pending onset that tonal sustain (or a newly detected note)
+  // has vouched for becomes a real onset, at its original attack
+  // time so the beat grid does not shift by the confirmation lag.
+  private confirmOnset(pending: (typeof this.pendingOnsets)[number]) {
+    let index = this.onsetTimes.length;
+    while (index > 0 && (this.onsetTimes[index - 1] ?? 0) > pending.t) {
+      index -= 1;
+    }
+    this.onsetTimes.splice(index, 0, pending.t);
+    this.onsetPeaks.splice(index, 0, pending.peak);
+    let marked = false;
+    for (const point of this.history) {
+      if (Math.abs(point.t - pending.t) <= 0.03) {
+        point.onset = true;
+        marked = true;
+      }
+    }
+    if (!marked) this.pendingHistoryOnsetT = pending.t;
+    const t = this.now();
+    if (pending.lowShare > 0.45 && t - this.lastLowEventAt > 9 && this.onsetTimes.length > 2) {
+      this.lastLowEventAt = t;
+      this.emit("低い音が入った", "low");
+    } else if (
+      pending.highShare > 0.42 &&
+      t - this.lastHighEventAt > 9 &&
+      this.onsetTimes.length > 2
+    ) {
+      this.lastHighEventAt = t;
+      this.emit("高い音がきらっとした", "high");
+    }
+  }
+
+  // At a segment boundary or the end, pending onsets are settled:
+  // confirmed if tonal sound followed them, dropped if they were
+  // only a touch burst. Nothing pending leaks into the summary.
+  private flushPendingOnsets() {
+    const pending = this.pendingOnsets;
+    this.pendingOnsets = [];
+    for (const onset of pending) {
+      if (
+        !this.touchReject ||
+        (this.lastTonalAt >= onset.t + 0.04 && this.lastTonalAt <= onset.t + 0.17)
+      ) {
+        this.confirmOnset(onset);
+      }
+    }
+  }
+
+  /**
+   * Spectral shape of the current analyser window. A played note —
+   * even a very quiet one through a small speaker — is a handful of
+   * harmonic peaks over a quiet background: spectral flatness near
+   * zero and a peak crest tens of dB over the median bin. Touch
+   * noise (key thud, fingertip rustle, screen tap) and room noise
+   * are broadband: flatness a few tenths, crest around 10-20dB.
+   * Measured on synthesized quiet piano + touch noise, the two
+   * families do not overlap once the note has sounded ~80ms.
+   */
+  private spectrumFeatures(): {
+    flatness: number;
+    crestDb: number;
+    lowShare: number;
+    highShare: number;
+    bandLowShare: number;
+    bandMidShare: number;
+    bandHighShare: number;
+  } | null {
+    this.analyser.getFloatFrequencyData(this.freqData);
+    const binHz = this.sampleRate / this.analyser.fftSize;
+    let total = 0;
+    let low = 0;
+    let high = 0;
+    let bandLow = 0;
+    let bandMid = 0;
+    let bandHigh = 0;
+    let logSum = 0;
+    let count = 0;
+    let maxPower = 0;
+    let powerSum = 0;
+    for (let i = 1; i < this.freqData.length; i++) {
+      const hz = i * binHz;
+      if (hz > 6500) break;
+      const power = Math.pow(10, (this.freqData[i] ?? -100) / 10);
+      if (hz >= 55) {
+        total += power;
+        if (hz < 140) low += power;
+        if (hz > 4500) high += power;
+        if (hz < 250) bandLow += power;
+        else if (hz < 1200) bandMid += power;
+        else bandHigh += power;
+      }
+      if (hz >= 90 && hz <= 5000) {
+        this.spectrumPowers[count] = power;
+        count += 1;
+        logSum += Math.log(power + 1e-14);
+        powerSum += power;
+        if (power > maxPower) maxPower = power;
+      }
+    }
+    if (total <= 0 || count === 0) return null;
+    const sorted = Float64Array.from(this.spectrumPowers.subarray(0, count)).sort();
+    const medianPower = sorted[Math.floor(count / 2)] ?? 0;
+    const meanPower = powerSum / count;
+    return {
+      flatness: meanPower > 0 ? Math.exp(logSum / count) / meanPower : 1,
+      crestDb: 10 * Math.log10(maxPower / Math.max(medianPower, 1e-14)),
+      lowShare: low / total,
+      highShare: high / total,
+      bandLowShare: bandLow / total,
+      bandMidShare: bandMid / total,
+      bandHighShare: bandHigh / total,
+    };
+  }
+
   private frame() {
     const t = this.now();
     this.analyser.getFloatTimeDomainData(this.timeData);
@@ -1238,76 +1458,177 @@ export class ListeningEngine {
     }
     const rms = Math.sqrt(sumSq / (this.timeData.length - recentStart));
 
-    // Adaptive noise floor: drifts toward quiet moments only.
-    if (rms < this.noiseFloor * 1.5) {
-      this.noiseFloor = this.noiseFloor * 0.98 + rms * 0.02;
-    }
-    const threshold = Math.max(0.011, this.noiseFloor * 3.2);
-    const isSounding = rms > threshold;
+    // Spectral shape first: tonality is what separates a quiet
+    // played note from touch noise, and it also guards the noise
+    // floor from adapting up into a sustained quiet note.
+    const features =
+      rms > Math.max(0.0018, this.noiseFloor * 1.35)
+        ? this.spectrumFeatures()
+        : null;
+    const tonal =
+      features != null && features.flatness <= 0.18 && features.crestDb >= 20;
+    const tonalStrong =
+      features != null && features.flatness <= 0.09 && features.crestDb >= 27;
+    // A frame dominated by broadband noise: a touch burst, a
+    // rustle, a tap. Pitch and note sampling skip these frames
+    // even over a ringing note, so the burst never becomes a
+    // phantom pitch or note.
+    const noiseDominated =
+      this.touchReject &&
+      features != null &&
+      features.flatness > 0.26 &&
+      features.crestDb < 24 &&
+      rms > Math.max(0.0032, this.noiseFloor * 2.3) * 0.8;
 
-    // Band balance while sound is present.
+    // Adaptive noise floor: falls quickly toward quiet moments,
+    // rises only slowly, and never chases a tonal sound upward.
+    if (rms < this.noiseFloor) {
+      this.noiseFloor = this.noiseFloor * 0.92 + rms * 0.08;
+    } else if (rms < this.noiseFloor * 1.6 && !tonal) {
+      this.noiseFloor = this.noiseFloor * 0.995 + rms * 0.005;
+    }
+    // Sensitivity for quiet playing through a small speaker: the
+    // absolute bar is far lower than it was, and a strongly tonal
+    // sound counts as sounding even a little below it — if harmonic
+    // peaks stand clearly over the room, something is being played,
+    // however faint. Touch noise is rejected by shape and by the
+    // onset confirmation below, not by loudness.
+    const threshold = Math.max(0.0032, this.noiseFloor * 2.3);
+    if (tonal && rms > threshold * 0.62) this.lastTonalAt = t;
+    const recentTonal = t - this.lastTonalAt <= 0.35;
+    if (rms > threshold * 0.8 && !noiseDominated) {
+      if (this.candidateSince == null) this.candidateSince = t;
+    } else if (rms <= threshold * 0.55 || noiseDominated) {
+      // A touch burst before the first note must not become the
+      // session's start time when the note is confirmed later.
+      this.candidateSince = null;
+    }
+    const isSounding = this.touchReject
+      ? !noiseDominated &&
+        ((rms > threshold && (tonal || recentTonal)) ||
+          (tonalStrong && rms > Math.max(0.0026, this.noiseFloor * 1.65)))
+      : rms > threshold;
+
+    // Band balance while musical sound is present; touch bursts do
+    // not skew the register balance.
     let lowShare = 0;
     let highShare = 0;
-    if (isSounding) {
-      this.analyser.getFloatFrequencyData(this.freqData);
-      const binHz = this.sampleRate / this.analyser.fftSize;
-      let low = 0;
-      let mid = 0;
-      let high = 0;
-      for (let i = 1; i < this.freqData.length; i++) {
-        const hz = i * binHz;
-        if (hz > 6500) break;
-        const db = this.freqData[i] ?? -100;
-        const power = Math.pow(10, db / 10);
-        if (hz < 250) low += power;
-        else if (hz < 1200) mid += power;
-        else high += power;
-      }
-      const total = low + mid + high;
-      if (total > 0) {
-        lowShare = low / total;
-        highShare = high / total;
-        const weight = Math.min(1, rms * 6);
-        this.bandLow += lowShare * weight;
-        this.bandMid += (mid / total) * weight;
-        this.bandHigh += highShare * weight;
-      }
+    if (isSounding && features) {
+      lowShare = features.bandLowShare;
+      highShare = features.bandHighShare;
+      const weight = Math.min(1, rms * 8);
+      this.bandLow += features.bandLowShare * weight;
+      this.bandMid += features.bandMidShare * weight;
+      this.bandHigh += features.bandHighShare * weight;
     }
 
-    // Onset: a clear energy rise above the recent average.
-    const lastOnset = this.onsetTimes[this.onsetTimes.length - 1] ?? -10;
-    let onsetNow = false;
+    // Settle pending onsets: tonal sustain at a level still above
+    // where the attack started confirms a played note; a burst
+    // that dies without it (a touch, a rustle) expires uncounted.
+    if (this.pendingOnsets.length > 0) {
+      const stillPending: typeof this.pendingOnsets = [];
+      for (const pending of this.pendingOnsets) {
+        if (t <= pending.t + 0.12) {
+          pending.peak = Math.max(pending.peak, rms);
+        }
+        const age = t - pending.t;
+        // Confirmation must arrive after the analyser window has
+        // had time to fill with the new sound (~85ms: before that,
+        // tonality still describes whatever was ringing before a
+        // touch burst, and the burst itself is still loud), soon
+        // after the attack, and at a level comparable to the
+        // attack peak: a played note sustains near its attack
+        // level, while a touch burst falls back to whatever was
+        // ringing under it (or to silence) at a fraction of its
+        // peak. An onset that started noise-dominated needs the
+        // stronger evidence. And tonal evidence belongs to the
+        // latest attack: an older pending onset is not confirmed
+        // by a newer note's sustain.
+        const sustained = rms >= pending.peak * (pending.noiseAtStart ? 0.62 : 0.5);
+        const superseded = this.pendingOnsets.some((other) => other.t > pending.t);
+        const confirmed =
+          !this.touchReject ||
+          (age >= 0.085 &&
+            age <= 0.17 &&
+            !superseded &&
+            !noiseDominated &&
+            // A rustle over a ringing note keeps the spectrum
+            // tonal-looking, but its high-frequency share stays
+            // far above a played note's (a few percent at most,
+            // once the attack's upper partials settle); that
+            // vetoes confirmation while the rustle still sounds.
+            (features?.highShare ?? 0) <= 0.032 &&
+            sustained &&
+            ((tonal &&
+              !pending.noiseAtStart &&
+              rms >= Math.max(threshold * 0.92, pending.preRms * 1.1)) ||
+              (tonalStrong &&
+                rms >= Math.max(0.0026, this.noiseFloor * 1.8) &&
+                rms >= pending.preRms * 1.1)));
+        if (confirmed) this.confirmOnset(pending);
+        else if (age <= 0.21) stillPending.push(pending);
+        // else: a short broadband burst with no tonal sustain —
+        // touch noise, dropped.
+      }
+      this.pendingOnsets = stillPending;
+    }
+
+    // Onset candidate: a clear energy rise above the recent
+    // average. The rise needed is smaller than it was, so a soft
+    // attack through a speaker registers; confirmation above is
+    // what keeps touch bursts from counting.
+    const lastOnset = Math.max(
+      this.onsetTimes[this.onsetTimes.length - 1] ?? -10,
+      this.pendingOnsets[this.pendingOnsets.length - 1]?.t ?? -10,
+    );
     if (
-      isSounding &&
-      rms > this.rmsAvg * 1.45 + 0.005 &&
-      rms > threshold * 1.25 &&
+      rms > this.rmsAvg * 1.34 + 0.0016 &&
+      (rms > threshold * 1.02 ||
+        (tonalStrong && rms > this.noiseFloor * 2.1)) &&
       t - lastOnset > 0.095
     ) {
-      onsetNow = true;
-      this.onsetTimes.push(t);
-      this.pendingPeak = rms;
-      this.pendingPeakUntil = t + 0.09;
-      if (lowShare > 0.45 && t - this.lastLowEventAt > 9 && this.onsetTimes.length > 2) {
-        this.lastLowEventAt = t;
-        this.emit("低い音が入った", "low");
-      } else if (highShare > 0.42 && t - this.lastHighEventAt > 9 && this.onsetTimes.length > 2) {
-        this.lastHighEventAt = t;
-        this.emit("高い音がきらっとした", "high");
-      }
+      const pending = {
+        t,
+        peak: rms,
+        preRms: this.rmsAvg,
+        lowShare,
+        highShare,
+        // A rustle attack is high-frequency heavy and a thud is
+        // spectrally flat; either marks the onset as needing the
+        // stronger confirmation evidence. A quiet note attack can
+        // look flat for its first frames too (the window is still
+        // mostly room), and it passes that stronger evidence by
+        // sustaining tonally — a burst does not.
+        noiseAtStart:
+          noiseDominated ||
+          (features != null &&
+            (features.highShare > 0.16 ||
+              (features.flatness > 0.16 && features.crestDb < 28))),
+      };
+      if (this.touchReject) this.pendingOnsets.push(pending);
+      else this.confirmOnset(pending);
     }
-    if (t < this.pendingPeakUntil) {
-      this.pendingPeak = Math.max(this.pendingPeak, rms);
-    } else if (this.pendingPeak > 0) {
-      this.onsetPeaks.push(this.pendingPeak);
-      this.pendingPeak = 0;
-    }
-    this.rmsAvg = this.rmsAvg * 0.76 + rms * 0.24;
+    // A touch burst must not raise the average so much that the
+    // quiet note right after it no longer reads as a rise.
+    const effectiveRms = noiseDominated
+      ? Math.min(rms, Math.max(threshold * 1.6, this.rmsAvg * 1.5))
+      : rms;
+    this.rmsAvg = this.rmsAvg * 0.76 + effectiveRms * 0.24;
 
     // Sound / silence transitions, pauses, stretches.
     if (isSounding) {
       if (this.firstSoundAt == null) {
-        this.firstSoundAt = t;
-        this.stretchStart = t;
+        // Tonal confirmation lags the attack by a few tens of ms
+        // (the analyser window has to fill with the note); the
+        // session starts at the attack, not at the confirmation.
+        const latestPending =
+          this.pendingOnsets[this.pendingOnsets.length - 1]?.t ?? t;
+        const attackAt = Math.max(
+          t - 0.25,
+          Math.min(this.candidateSince ?? t, latestPending),
+        );
+        this.firstSoundAt = attackAt;
+        this.stretchStart = attackAt;
         this.emit("音が来た。聴いてるよ", "sound");
       }
       if (this.pendingPauseStart != null) {
@@ -1357,7 +1678,15 @@ export class ListeningEngine {
     // and a sixteenth note still gets several samples of its own —
     // at the old interval and level gate, a decaying sixteenth
     // sometimes got none, and the note vanished from the score.
-    if (isSounding && t - this.lastPitchAt > 0.024 && rms > threshold * 1.35) {
+    // The level gate is low now (quiet speaker playing), and
+    // noise-dominated frames are skipped so a touch burst over a
+    // ringing note never becomes a pitch sample.
+    if (
+      isSounding &&
+      !noiseDominated &&
+      t - this.lastPitchAt > 0.024 &&
+      rms > Math.max(0.0026, threshold * 0.82)
+    ) {
       this.lastPitchAt = t;
       const freq = this.estimatePitch();
       if (freq != null) {
@@ -1418,13 +1747,17 @@ export class ListeningEngine {
     if (t - this.midiAt > 0.5) this.currentMidi = null;
 
     // Polyphonic sample: every note sounding now, both hands.
-    // ~25 times a second is enough to separate sixteenths and to
+    // ~30 times a second is enough to separate sixteenths and to
     // follow each note's decay, and keeps the FFT cost trivial.
+    // The level gate is low for quiet speaker playing; the
+    // detector's harmonic-vs-background tests and the
+    // noise-dominated skip keep touch bursts out.
     if (
       this.polyphonic &&
       isSounding &&
-      t - this.lastPolyAt > 0.04 &&
-      rms > threshold * 1.15
+      !noiseDominated &&
+      t - this.lastPolyAt > 0.034 &&
+      rms > Math.max(0.0026, threshold * 0.78)
     ) {
       this.lastPolyAt = t;
       const len = this.timeData.length;
@@ -1440,6 +1773,31 @@ export class ListeningEngine {
       if (detected.length > 0) {
         this.currentPoly = detected;
         this.polyAt = t;
+        // A newly appearing note (or one struck again, its
+        // amplitude jumping back up) vouches for the most recent
+        // pending onset: harmonic structure arriving is exactly
+        // what a touch burst cannot fake.
+        const freshNote = detected.some((note) => {
+          const before = this.lastPolyNotes.find((old) => old.midi === note.midi);
+          return before == null || note.amp >= before.amp * 1.7;
+        });
+        if (freshNote && this.pendingOnsets.length > 0) {
+          const latest = this.pendingOnsets[this.pendingOnsets.length - 1];
+          if (
+            latest &&
+            t - latest.t >= 0.04 &&
+            t - latest.t <= 0.17 &&
+            rms >= latest.peak * 0.5
+          ) {
+            this.pendingOnsets.pop();
+            this.confirmOnset(latest);
+          }
+        }
+        // Only non-empty samples update the comparison set: a note
+        // reappearing after a touch burst hid it for a sample or
+        // two is the same ringing note, not a fresh attack, and
+        // must not vouch for the burst's onset.
+        this.lastPolyNotes = detected;
       }
     }
     const polyFresh = this.polyphonic && t - this.polyAt <= 0.35;
@@ -1453,13 +1811,20 @@ export class ListeningEngine {
         ? this.currentPoly.map((note) => noteName(note.midi)).join("＋")
         : this.currentNote;
 
-    this.levelPeak = Math.max(this.levelPeak * 0.9, Math.min(1, rms * 5));
+    this.levelPeak = Math.max(
+      this.levelPeak * 0.9,
+      Math.min(1, (noiseDominated ? effectiveRms : rms) * 5),
+    );
+    const historyOnset =
+      this.pendingHistoryOnsetT != null &&
+      Math.abs(this.pendingHistoryOnsetT - t) <= 0.03;
+    if (historyOnset) this.pendingHistoryOnsetT = null;
     this.history.push({
       t,
-      rms,
-      onset: onsetNow,
-      midi: isSounding && t - this.midiAt <= 0.45 ? this.currentMidi : null,
-      midis: isSounding ? currentMidis : [],
+      rms: noiseDominated ? effectiveRms : rms,
+      onset: historyOnset,
+      midi: isSounding && !noiseDominated && t - this.midiAt <= 0.45 ? this.currentMidi : null,
+      midis: isSounding && !noiseDominated ? currentMidis : [],
     });
     // The bar only ever shows the last stretch; keep a bounded window so
     // a long session does not accumulate points nobody will draw.
@@ -1812,6 +2177,17 @@ export class ListeningEngine {
         return { t: sample.t, midi: value };
       });
       const keptSamples = folded.filter((sample) => Math.abs(sample.midi - rough) <= 4);
+      // A note must hold a stable pitch across samples, not flash
+      // once: a lone pitch sample is a transient that slipped the
+      // spectral gate, and two samples must at least agree. A real
+      // sixteenth still passes — it gets two agreeing samples.
+      if (keptSamples.length < 2) continue;
+      if (keptSamples.length === 2) {
+        const [a, b] = keptSamples;
+        if (!a || !b || Math.abs(a.midi - b.midi) > 1 || b.t - a.t < 0.025) {
+          continue;
+        }
+      }
       const kept = keptSamples.map((sample) => sample.midi);
       const med = median(kept.length > 0 ? kept : folded.map((sample) => sample.midi));
       if (med == null) continue;

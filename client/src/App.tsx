@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { OneScreen, SafeAreaTopScrim } from "@hatch/space-sdk/client";
+import { OneScreen, SafeAreaTopScrim, fileToBase64 } from "@hatch/space-sdk/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
@@ -20,15 +20,26 @@ type Mode = "piano" | "band" | "voice" | "other";
 type Phase = "idle" | "requesting" | "listening" | "thinking" | "feedback" | "micError";
 type Session = ApiResponse<typeof api, "listSessions">["sessions"][number];
 type Feedback = ApiResponse<typeof api, "finishSession">["feedback"];
+type Recording = ApiResponse<typeof api, "listRecordings">["recordings"][number];
 type ShareState = "idle" | "sending" | "sent" | "error";
+// Debug recording lifecycle, shown on screen whenever it is not idle
+// so it is always clear whether the microphone audio is being kept.
+type RecordingState =
+  | "idle"
+  | "recording"
+  | "capped"
+  | "saving"
+  | "saved"
+  | "error"
+  | "unavailable";
 
 // Mid-practice verbalization: words arrive without stopping the listening,
 // either at a phrase break (a few seconds of silence after real playing)
 // or after this much continuous playing, whichever comes first.
 const SEGMENT_MAX_SEC = 45;
 const SEGMENT_BREAK_SILENCE_SEC = 3.2;
-const SEGMENT_MIN_ONSETS = 8;
-const SEGMENT_MIN_SEC = 6;
+const SEGMENT_MIN_ONSETS = 6;
+const SEGMENT_MIN_SEC = 4.5;
 
 interface SegmentWords {
   id: number;
@@ -136,6 +147,11 @@ export function App() {
     queryKey: ["sessions"],
     queryFn: () => api.listSessions({ limit: 30 }),
   });
+  const recordingsQuery = useQuery({
+    queryKey: ["recordings"],
+    queryFn: () => api.listRecordings({ limit: 50 }),
+  });
+  const recordings = recordingsQuery.data?.recordings ?? [];
   const sessions = sessionsQuery.data?.sessions ?? [];
   const songs = sessionsQuery.data?.songs ?? [];
   const lastSession = sessions[0] ?? null;
@@ -167,6 +183,11 @@ export function App() {
     source: "mic" | "demo";
   } | null>(null);
   const [segments, setSegments] = useState<SegmentWords[]>([]);
+  // Debug recording is on because the user asked for it, and stays
+  // a visible toggle: turning it off means no audio is kept at all.
+  const [debugRecord, setDebugRecord] = useState(true);
+  const [recordingState, setRecordingState] = useState<RecordingState>("idle");
+  const [savedRecordingId, setSavedRecordingId] = useState<number | null>(null);
   const [verbalizing, setVerbalizing] = useState(false);
   const [failedSegment, setFailedSegment] = useState<FeatureSummary | null>(null);
   const chatShare = useChatShare();
@@ -187,16 +208,94 @@ export function App() {
   segmentsRef.current = segments;
   const liveRef = useRef<LiveState | null>(null);
   liveRef.current = live;
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const recordingChunksRef = useRef<Blob[]>([]);
+  const recordingStartedAtRef = useRef(0);
+  const recordingCapTimerRef = useRef<number | null>(null);
+  const pendingRecordingRef = useRef<{
+    blob: Blob;
+    durationSec: number;
+    sessionId: number | null;
+  } | null>(null);
+  const finishingRef = useRef(false);
 
-  const invalidate = useCallback(
-    () => queryClient.invalidateQueries({ queryKey: ["sessions"] }),
-    [queryClient],
-  );
+  const invalidate = useCallback(async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["sessions"] }),
+      queryClient.invalidateQueries({ queryKey: ["recordings"] }),
+    ]);
+  }, [queryClient]);
 
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const memoRef = useRef(memo);
   memoRef.current = memo;
+  const debugRecordRef = useRef(debugRecord);
+  debugRecordRef.current = debugRecord;
+
+  // Upload the finished debug recording, linked to its session when
+  // one was saved. Kept in a ref until it succeeds so a failed
+  // upload can be retried from the screen instead of losing the
+  // very audio that was meant for debugging.
+  const uploadRecording = useCallback(
+    async (sessionId: number | null) => {
+      const pending = pendingRecordingRef.current;
+      if (!pending) return;
+      pending.sessionId = sessionId ?? pending.sessionId;
+      setRecordingState("saving");
+      try {
+        const { dataBase64, mimeType } = await fileToBase64(pending.blob);
+        const data = await api.saveRecording({
+          sessionId: pending.sessionId,
+          dataBase64,
+          mimeType: mimeType || pending.blob.type || "audio/webm",
+          durationSec: pending.durationSec,
+        });
+        if (!data.ok || !data.recording) throw new Error(data.error ?? "save failed");
+        pendingRecordingRef.current = null;
+        setSavedRecordingId(data.recording.id);
+        setRecordingState("saved");
+        void invalidate();
+      } catch {
+        setRecordingState("error");
+      }
+    },
+    [invalidate],
+  );
+
+  const stopRecorder = useCallback((): Promise<Blob | null> => {
+    if (recordingCapTimerRef.current != null) {
+      window.clearTimeout(recordingCapTimerRef.current);
+      recordingCapTimerRef.current = null;
+    }
+    const recorder = recorderRef.current;
+    recorderRef.current = null;
+    if (!recorder || recorder.state === "inactive") {
+      return Promise.resolve(
+        recordingChunksRef.current.length > 0
+          ? new Blob(recordingChunksRef.current, {
+              type: recorder?.mimeType || "audio/webm",
+            })
+          : null,
+      );
+    }
+    return new Promise((resolve) => {
+      recorder.onstop = () => {
+        resolve(
+          recordingChunksRef.current.length > 0
+            ? new Blob(recordingChunksRef.current, {
+                type: recorder.mimeType || "audio/webm",
+              })
+            : null,
+        );
+      };
+      try {
+        recorder.stop();
+      } catch {
+        resolve(null);
+      }
+    });
+  }, []);
 
   const finishMutation = useMutation({
     mutationFn: (args: { features: FeatureSummary; source: "mic" | "demo" }) =>
@@ -219,11 +318,14 @@ export function App() {
       setPhase("feedback");
       setBubble(null);
       void invalidate();
+      void uploadRecording(data.session?.id ?? null);
     },
     onError: (_error, args) => {
       setPendingFeatures(args);
       setPhase("idle");
       setNotice("声かけを作るところでつまずいてしまった。もう一度試すと、聴いた内容から言葉にできるよ。");
+      // Keep the debug recording even if the words failed.
+      void uploadRecording(null);
     },
   });
 
@@ -281,6 +383,10 @@ export function App() {
       window.clearTimeout(demoTimerRef.current);
       demoTimerRef.current = null;
     }
+    if (recordingCapTimerRef.current != null) {
+      window.clearTimeout(recordingCapTimerRef.current);
+      recordingCapTimerRef.current = null;
+    }
     demoRef.current?.stop();
     demoRef.current = null;
     streamRef.current?.getTracks().forEach((track) => track.stop());
@@ -319,25 +425,50 @@ export function App() {
     if (features) verbalize(features);
   }, [live, phase, verbalize]);
 
-  const finishListening = useCallback(() => {
+  const finishListening = useCallback(async () => {
     const engine = engineRef.current;
-    if (!engine) return;
+    if (!engine || finishingRef.current) return;
+    finishingRef.current = true;
     engineRef.current = null;
     runIdRef.current += 1; // a segment still being worded is superseded by the whole-session words
     const features = engine.stop();
     const source = sourceRef.current;
     setFinalLive(liveRef.current);
+    // Stop the debug recorder before the microphone tracks close,
+    // and keep the blob until it is uploaded with its session id.
+    const recordingBlob = source === "mic" ? await stopRecorder() : null;
+    if (recordingBlob && recordingBlob.size > 0) {
+      pendingRecordingRef.current = {
+        blob: recordingBlob,
+        durationSec: Math.max(
+          0,
+          (Date.now() - recordingStartedAtRef.current) / 1000,
+        ),
+        sessionId: null,
+      };
+    }
     cleanupAudio();
     setLive(null);
+    finishingRef.current = false;
 
-    if (features.onsetCount < 3 || features.durationSec < 4) {
+    // Even a short, quiet test counts: two detected notes are
+    // enough for words. Only a session with essentially no musical
+    // sound (touch noise alone is filtered out before this point)
+    // gets the "couldn't hear" notice.
+    const heardEnough =
+      features.notes.length >= 2 ||
+      (features.onsetCount >= 3 && features.durationSec >= 3);
+    if (!heardEnough) {
       setPhase("idle");
       setBubble(null);
       setNotice(
         source === "mic"
-          ? "音がほとんど拾えなかったみたい。スマホを楽器の近くに置いて、もう一度聴かせてみて。"
+          ? "音がほとんど拾えなかったみたい。スマホをスピーカーや楽器の近くに置いて、もう一度聴かせてみて。小さな音でも大丈夫だよ。"
           : "もう少し長く聴くと、声かけができるよ。",
       );
+      // A detection miss is exactly what the debug recording is
+      // for: save it unlinked so it can be checked afterwards.
+      void uploadRecording(null);
       return;
     }
     setNotice(null);
@@ -345,7 +476,7 @@ export function App() {
     setBubble("うん、聴いたよ。少し言葉にするね。");
     finishMutation.mutate({ features, source });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cleanupAudio]);
+  }, [cleanupAudio, stopRecorder, uploadRecording]);
 
   const startListening = useCallback(
     async (source: "mic" | "demo") => {
@@ -356,6 +487,9 @@ export function App() {
       setFinalLive(null);
       setSegments([]);
       setFailedSegment(null);
+      setRecordingState("idle");
+      setSavedRecordingId(null);
+      pendingRecordingRef.current = null;
       chatShare.reset();
       segmentIndexRef.current = 0;
       lastSegmentAttemptRef.current = -100;
@@ -376,7 +510,17 @@ export function App() {
         const analyser = ctx.createAnalyser();
         analyser.fftSize = 8192; // long window: bass semitones need the frequency resolution
         analyser.smoothingTimeConstant = 0.55;
+        // Keep faint harmonic peaks visible in the spectrum instead
+        // of clipped at the default -100dB floor: tonality judging
+        // for quiet speaker playing reads those peaks.
+        analyser.minDecibels = -115;
         const input = ctx.createGain();
+        // Makeup gain for the microphone only, so quiet playing
+        // through a small speaker clears the detector's absolute
+        // floors. It scales room and touch noise equally; those
+        // are rejected by spectral shape, not loudness. The demo
+        // path is unchanged.
+        input.gain.value = source === "mic" ? 2 : 1;
         input.connect(analyser);
         const monitor = ctx.createGain();
         monitor.gain.value = source === "demo" ? 0.85 : 0;
@@ -385,38 +529,96 @@ export function App() {
 
         if (source === "mic") {
           if (!navigator.mediaDevices?.getUserMedia) throw new Error("no-mic-api");
+          // Browser noise suppression / AGC stay off: they are tuned
+          // for speech and eat quiet sustained notes or pump the
+          // dynamics. Touch noise is removed by the engine's own
+          // tonality judging instead, which knows what a note's
+          // harmonic structure looks like.
           const stream = await navigator.mediaDevices.getUserMedia({
             audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
           });
           streamRef.current = stream;
           const micSource = ctx.createMediaStreamSource(stream);
           micSource.connect(input);
+
+          // Debug recording of the raw microphone audio, only
+          // when the visible toggle is on. The indicator in the
+          // status line shows it for the whole session; the file
+          // is saved with the session record at the end and can
+          // be played, downloaded, or deleted in the records tab.
+          if (debugRecordRef.current) {
+            try {
+              if (typeof MediaRecorder === "undefined") {
+                throw new Error("no-media-recorder");
+              }
+              const mimeType = [
+                "audio/webm;codecs=opus",
+                "audio/webm",
+                "audio/mp4",
+                "audio/ogg;codecs=opus",
+              ].find((candidate) => MediaRecorder.isTypeSupported(candidate));
+              const recorder = new MediaRecorder(stream, {
+                ...(mimeType ? { mimeType } : {}),
+                audioBitsPerSecond: 48000,
+              });
+              recordingChunksRef.current = [];
+              recorder.ondataavailable = (event) => {
+                if (event.data.size > 0) recordingChunksRef.current.push(event.data);
+              };
+              recorderRef.current = recorder;
+              recordingStartedAtRef.current = Date.now();
+              recorder.start(1000);
+              setRecordingState("recording");
+              // Cap the debug file at 40 minutes; listening itself
+              // continues either way.
+              recordingCapTimerRef.current = window.setTimeout(() => {
+                void stopRecorder().then((blob) => {
+                  if (blob && blob.size > 0) {
+                    pendingRecordingRef.current = {
+                      blob,
+                      durationSec: 40 * 60,
+                      sessionId: null,
+                    };
+                  }
+                  setRecordingState("capped");
+                });
+              }, 40 * 60 * 1000);
+            } catch {
+              recorderRef.current = null;
+              setRecordingState("unavailable");
+            }
+          }
         }
 
         // Both hands / chords are detected polyphonically, except
         // in voice practice where one sung line's harmonics would
         // be mistaken for extra notes. The demo is piano, so it
-        // always listens polyphonically.
+        // always listens polyphonically. Touch-noise rejection is
+        // relaxed only for band practice, where percussive sounds
+        // are the music rather than noise.
         const engine = new ListeningEngine(
           analyser,
           ctx.sampleRate,
           () => ctx.currentTime,
           handleEvent,
           setLive,
-          { polyphonic: source === "demo" || modeRef.current !== "voice" },
+          {
+            polyphonic: source === "demo" || modeRef.current !== "voice",
+            touchReject: source === "demo" || modeRef.current !== "band",
+          },
         );
         engineRef.current = engine;
         engine.start();
         setPhase("listening");
         setBubble(
           source === "mic"
-            ? "聴いてるよ。止めなくて大丈夫。フレーズの切れ目で言葉にするね。"
+            ? "聴いてるよ。小さな音でも大丈夫。そのままどうぞ。"
             : "デモ演奏を聴いてるよ。止めずに、途中の切れ目でも言葉にするね。",
         );
 
         if (source === "demo") {
           demoRef.current = playDemo(ctx, input);
-          demoTimerRef.current = window.setTimeout(() => finishListening(), DEMO_DURATION_SEC * 1000);
+          demoTimerRef.current = window.setTimeout(() => void finishListening(), DEMO_DURATION_SEC * 1000);
         }
       } catch (error) {
         cleanupAudio();
@@ -433,7 +635,7 @@ export function App() {
         );
       }
     },
-    [cleanupAudio, finishListening, handleEvent],
+    [cleanupAudio, finishListening, handleEvent, stopRecorder],
   );
 
   const cancelListening = useCallback(() => {
@@ -442,12 +644,17 @@ export function App() {
     runIdRef.current += 1;
     setSegments([]);
     setFailedSegment(null);
+    // Cancelling discards the debug recording too.
+    void stopRecorder();
+    recordingChunksRef.current = [];
+    pendingRecordingRef.current = null;
+    setRecordingState("idle");
     cleanupAudio();
     setLive(null);
     setFinalLive(null);
     setBubble(null);
     setPhase("idle");
-  }, [cleanupAudio]);
+  }, [cleanupAudio, stopRecorder]);
 
   // The greeting never leads with a number, and never assumes an
   // instrument verb: voice practice is not 弾く. It follows the mode
@@ -465,6 +672,17 @@ export function App() {
 
   const latestSegment = segments[segments.length - 1] ?? null;
   const barLive = live ?? finalLive;
+  const currentRecording =
+    recordings.find((recording) => recording.id === savedRecordingId) ??
+    (result?.sessionId != null
+      ? recordings.find((recording) => recording.sessionId === result.sessionId)
+      : undefined) ??
+    null;
+  const orphanRecordings = recordings.filter(
+    (recording) =>
+      recording.sessionId == null ||
+      !sessions.some((session) => session.id === recording.sessionId),
+  );
 
   // Feedback only: quantized noteheads over the raw bar, on the
   // estimated beat grid. Wording keeps it an estimate, and the meter
@@ -498,18 +716,38 @@ export function App() {
             : "デモのお試しだよ"
           : "";
 
+  const recordingStatusText =
+    recordingState === "recording"
+      ? "● デバッグ録音中"
+      : recordingState === "capped"
+        ? "デバッグ録音は40分で止めたよ（聴くのは続けてる）"
+        : recordingState === "saving"
+          ? "デバッグ録音を保存してる…"
+          : recordingState === "saved"
+            ? "デバッグ録音を保存したよ（記録タブで再生・削除できる）"
+            : recordingState === "error"
+              ? "デバッグ録音を保存できなかった"
+              : recordingState === "unavailable"
+                ? "この端末ではデバッグ録音が使えなかった"
+                : null;
   const statusText =
     phase === "listening"
       ? verbalizing
-        ? "言葉にしてる…聴き続けてるよ。止めなくて大丈夫。"
+        ? `言葉にしてる…聴き続けてるよ。止めなくて大丈夫。${recordingState === "recording" ? "● 録音中" : ""}`
         : failedSegment
           ? "途中の声かけを作れなかった。下のボタンでもう一度試せるよ。"
-          : "止めなくて大丈夫。フレーズの切れ目で言葉にするよ。"
+          : recordingState === "recording"
+            ? "● デバッグ録音中。止めなくて大丈夫。フレーズの切れ目で言葉にするよ。"
+            : recordingState === "unavailable"
+              ? "デバッグ録音は使えなかったけど、聴くのは続けてるよ。止めなくて大丈夫。"
+              : "止めなくて大丈夫。フレーズの切れ目で言葉にするよ。"
       : phase === "thinking"
         ? "聴いたところを言葉にしてるよ。"
         : phase === "requesting"
           ? "マイクを開いてるよ。"
-          : "止めなくて大丈夫。切れ目や45秒ほどで、聴きながら言葉にします。録音は残りません。";
+          : debugRecord
+            ? "止めなくて大丈夫。小さな音でも聴き取るよ。デバッグ録音するね（記録タブで消せる）。"
+            : "止めなくて大丈夫。小さな音でも聴き取るよ。触れる音は除くね。録音はしないよ。";
 
   // Everything that used to sit in a card under the pitch bar now floats
   // on the bar itself. The grand staff is only a background image for
@@ -529,6 +767,20 @@ export function App() {
           aria-live="polite"
         >
           <p className="text-sm leading-relaxed">{notice}</p>
+          {recordingStatusText && recordingState !== "recording" && (
+            <p className="mt-2 text-sm text-[var(--dim)]" aria-live="polite">
+              {recordingStatusText}
+            </p>
+          )}
+          {recordingState === "error" && (
+            <button
+              type="button"
+              onClick={() => void uploadRecording(null)}
+              className="mt-3 min-h-11 rounded-full bg-[var(--accent)] px-6 text-sm font-medium text-[var(--on-accent)]"
+            >
+              もう一度、録音を保存する
+            </button>
+          )}
           {pendingFeatures ? (
             <button
               type="button"
@@ -830,6 +1082,35 @@ export function App() {
                     )}
                   </ul>
 
+                  {result.source === "mic" &&
+                    (recordingState !== "idle" || currentRecording) && (
+                      <div className="mt-3 rounded-2xl bg-[var(--surface-2)] px-4 py-3">
+                        <p className="text-xs font-medium tracking-wide text-[var(--dim)]">
+                          デバッグ録音
+                        </p>
+                        {recordingStatusText && (
+                          <p className="mt-1 text-sm" aria-live="polite">
+                            {recordingStatusText}
+                          </p>
+                        )}
+                        {recordingState === "error" && (
+                          <button
+                            type="button"
+                            onClick={() => void uploadRecording(result.sessionId)}
+                            className="mt-2 min-h-11 rounded-full bg-[var(--accent)] px-5 text-sm font-medium text-[var(--on-accent)]"
+                          >
+                            もう一度、録音を保存する
+                          </button>
+                        )}
+                        {currentRecording && (
+                          <RecordingControls
+                            recording={currentRecording}
+                            onChanged={invalidate}
+                          />
+                        )}
+                      </div>
+                    )}
+
                   {segments.length > 0 && (
                     <div className="mt-4">
                       <p className="text-xs font-medium tracking-wide text-[var(--dim)]">
@@ -1016,13 +1297,32 @@ export function App() {
                         </button>
                       </>
                     ) : phase === "idle" || phase === "micError" ? (
-                      <button
-                        type="button"
-                        onClick={() => void startListening("demo")}
-                        className="min-h-11 rounded-full bg-[var(--surface)] px-6 text-sm text-[var(--dim)]"
-                      >
-                        マイクなしで試す（デモの音）
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void startListening("demo")}
+                          className="min-h-11 whitespace-nowrap rounded-full bg-[var(--surface)] px-4 text-sm text-[var(--dim)]"
+                        >
+                          デモの音で試す
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={debugRecord}
+                          aria-label={
+                            debugRecord
+                              ? "デバッグ録音をする。押すとしないに切り替わる"
+                              : "デバッグ録音をしない。押すとするに切り替わる"
+                          }
+                          onClick={() => setDebugRecord((value) => !value)}
+                          className={`min-h-11 whitespace-nowrap rounded-full px-4 text-sm ${
+                            debugRecord
+                              ? "bg-[var(--accent-soft)] font-medium text-[var(--text)]"
+                              : "bg-[var(--surface)] text-[var(--dim)]"
+                          }`}
+                        >
+                          {debugRecord ? "● デバッグ録音：する" : "デバッグ録音：しない"}
+                        </button>
+                      </>
                     ) : null}
                   </div>
                 </>
@@ -1062,9 +1362,52 @@ export function App() {
 
               <ul className="mt-4 flex flex-col gap-3">
                 {sessions.map((session) => (
-                  <SessionCard key={session.id} session={session} onChanged={invalidate} />
+                  <SessionCard
+                    key={session.id}
+                    session={session}
+                    recording={
+                      recordings.find(
+                        (recording) => recording.sessionId === session.id,
+                      ) ?? null
+                    }
+                    onChanged={invalidate}
+                  />
                 ))}
               </ul>
+
+              {orphanRecordings.length > 0 && (
+                <div className="mt-6">
+                  <h3 className="font-voice text-base">デバッグ録音</h3>
+                  <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
+                    練習記録に紐付いていない録音だよ（検出できなかった回など）。不要になったら消してね。
+                  </p>
+                  <ul className="mt-3 flex flex-col gap-3">
+                    {orphanRecordings.map((recording) => (
+                      <li
+                        key={recording.id}
+                        className="rounded-3xl bg-[var(--surface)] px-5 py-4"
+                      >
+                        <p className="text-sm">
+                          {new Date(recording.createdAt).toLocaleString("ja-JP", {
+                            month: "numeric",
+                            day: "numeric",
+                            weekday: "short",
+                            hour: "numeric",
+                            minute: "2-digit",
+                          })}
+                          <span className="text-[var(--dim)]">
+                            ・{formatDuration(recording.durationSec)}
+                          </span>
+                        </p>
+                        <RecordingControls
+                          recording={recording}
+                          onChanged={invalidate}
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </section>
           )}
         </OneScreen.Fill>
@@ -1096,7 +1439,99 @@ export function App() {
   );
 }
 
-function SessionCard({ session, onChanged }: { session: Session; onChanged: () => Promise<unknown> }) {
+// Playback / download / delete for one debug recording. Deleting
+// is two-step so a stray tap cannot erase the debug audio.
+function RecordingControls({
+  recording,
+  onChanged,
+}: {
+  recording: Recording;
+  onChanged: () => Promise<unknown>;
+}) {
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const deleteRecording = useMutation({
+    mutationFn: () => api.deleteRecording({ id: recording.id }),
+    onSuccess: async () => {
+      setError(null);
+      setConfirmingDelete(false);
+      await onChanged();
+    },
+    onError: () => setError("録音を消せなかった。もう一度試してみて。"),
+  });
+  const ext = recording.mimeType.includes("mp4")
+    ? "m4a"
+    : recording.mimeType.includes("ogg")
+      ? "ogg"
+      : "webm";
+  return (
+    <div className="mt-2">
+      <audio
+        controls
+        preload="none"
+        src={recording.url}
+        aria-label="デバッグ録音を再生する"
+        className="w-full"
+      />
+      <p className="mt-1 text-xs text-[var(--dim)]">
+        {formatDuration(recording.durationSec)}・
+        {(recording.sizeBytes / 1024 / 1024).toFixed(1)}MB
+      </p>
+      {confirmingDelete ? (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <p className="text-sm text-[var(--dim)]">この録音を消す？</p>
+          <button
+            type="button"
+            disabled={deleteRecording.isPending}
+            onClick={() => deleteRecording.mutate()}
+            className="min-h-11 rounded-full bg-red-700 px-5 text-sm font-medium text-white disabled:opacity-60"
+          >
+            録音を消す
+          </button>
+          <button
+            type="button"
+            onClick={() => setConfirmingDelete(false)}
+            className="min-h-11 rounded-full bg-[var(--surface)] px-4 text-sm text-[var(--dim)]"
+          >
+            やめる
+          </button>
+        </div>
+      ) : (
+        <div className="mt-2 flex flex-wrap gap-2">
+          <a
+            href={recording.url}
+            download={`debug-recording-${recording.id}.${ext}`}
+            className="flex min-h-11 items-center rounded-full bg-[var(--surface)] px-5 text-sm text-[var(--text)]"
+          >
+            ダウンロード
+          </a>
+          <button
+            type="button"
+            onClick={() => setConfirmingDelete(true)}
+            className="min-h-11 rounded-full bg-[var(--surface)] px-5 text-sm text-[var(--dim)]"
+          >
+            録音を削除
+          </button>
+        </div>
+      )}
+      {error && (
+        <p className="mt-2 text-sm text-red-700" aria-live="polite">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function SessionCard({
+  session,
+  recording,
+  onChanged,
+}: {
+  session: Session;
+  recording: Recording | null;
+  onChanged: () => Promise<unknown>;
+}) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(session.memo ?? "");
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -1151,6 +1586,15 @@ function SessionCard({ session, onChanged }: { session: Session; onChanged: () =
       <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">
         次の一手：<span className="text-[var(--text)]">{session.nextStep}</span>
       </p>
+
+      {recording && (
+        <div className="mt-3 rounded-2xl bg-[var(--surface-2)] px-4 py-3">
+          <p className="text-xs font-medium tracking-wide text-[var(--dim)]">
+            デバッグ録音（この練習の音）
+          </p>
+          <RecordingControls recording={recording} onChanged={onChanged} />
+        </div>
+      )}
 
       {editing ? (
         <form
