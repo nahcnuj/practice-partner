@@ -675,7 +675,28 @@ export interface PolyphonicNote {
   amp: number; // fundamental amplitude estimate, 0..~1
 }
 
-const POLY_TEMPLATE = [1, 0.5, 0.32, 0.24, 0.18, 0.14, 0.11, 0.09];
+// How much of an accepted note's harmonic series is explained away
+// before the next candidate is judged, as a multiple of its
+// fundamental amplitude. The values are well above a piano's own
+// partial ratios because a small speaker can resonate at one
+// partial and make it nearly as loud as the fundamental itself (a
+// played ミ4 through a speaker once carried its 3rd partial at
+// 0.95x the fundamental, and the old 0.32 template left a residual
+// that was detected as a separate シ5). They stay below 1 so a
+// real note struck on a harmonic position with a fundamental
+// clearly stronger than the partial it sits on keeps the excess
+// and is still found. Subtracting the measured partial magnitude
+// instead was tried and rejected: it also carves away energy
+// belonging to neighbouring real notes, which changed candidate
+// ordering enough to invent low shadow notes in the final chord
+// of the demo.
+const POLY_TEMPLATE = [1, 0.62, 0.75, 0.55, 0.4, 0.32, 0.26, 0.22];
+// Semitone distances of the harmonic series (2x, 3x, 4x, 5x, 6x,
+// 8x): a candidate sitting exactly there relative to a stronger
+// accepted note is that note's partial — or, below it, a
+// subharmonic shadow whose own harmonics coincide with the real
+// note — unless its fundamental is comparable to the real note's.
+const HARMONIC_INTERVALS = [12, 19, 24, 28, 31, 36];
 const POLY_WEIGHTS = [1, 0.55, 0.4, 0.3, 0.24, 0.19, 0.16, 0.13];
 const POLY_MIN_MIDI = 36; // C2
 const POLY_MAX_MIDI = 89; // F6, the top of the displayed staff range
@@ -1893,13 +1914,24 @@ export class ListeningEngine {
         // second, phantom note this way).
         if (Math.abs(other.midi - note.midi) <= 1 && overlap > 0.08) return true;
         // An octave/harmonic shadow starting inside a polyphonic
-        // note's ring is that note's tail, not a new note.
+        // note's ring is that note's tail, not a new note. The
+        // window reaches a little before the polyphonic start:
+        // the monophonic segment can begin at the attack transient
+        // a few frames before the polyphonic note is stamped. It
+        // also reaches past the polyphonic end when no onset
+        // struck the monophonic note: a final chord's decaying
+        // tail, read by the monophonic line as its own subharmonic
+        // (ド2 under a ringing ド3 chord) after the polyphonic
+        // notes have trimmed out, is still that chord ringing,
+        // while a real bass note entering there has an attack.
         const interval = Math.abs(other.midi - note.midi);
-        return (
-          (interval === 12 || interval === 19 || interval === 24) &&
-          note.start >= other.start - 0.05 &&
-          note.start <= other.start + other.dur
+        if (!HARMONIC_INTERVALS.includes(interval)) return false;
+        if (note.start < other.start - 0.12) return false;
+        if (note.start <= other.start + other.dur) return true;
+        const struck = this.onsetTimes.some(
+          (onset) => Math.abs(onset - note.start) <= 0.12,
         );
+        return !struck && note.start <= other.start + other.dur + 0.9;
       });
       if (!covered) merged.push(note);
     }
@@ -2077,13 +2109,71 @@ export class ListeningEngine {
       return !notes.some((other) => {
         if (other === note) return false;
         const otherStrength = other.strength ?? 0;
-        if (otherStrength <= strength / 0.3) return false;
         if (Math.abs(other.start - note.start) > 0.12) return false;
         const interval = note.midi - other.midi;
-        return Math.abs(interval) <= 2 || interval === 12 || interval === 19 || interval === 24;
+        // A neighbour shadow needs to be much weaker to be
+        // dropped; a note on the harmonic series of a stronger
+        // note struck at the same onset (above it a partial,
+        // below it a subharmonic shadow) is dropped unless its
+        // strength is at least half the stronger note's — a real
+        // octave doubling or a real bass note under the melody
+        // carries a comparable fundamental, a resonating partial
+        // or shadow does not. Through a small speaker the 3rd
+        // partial of ミ4 once survived at 0.65x before the frame
+        // subtraction was strengthened; this is the second line
+        // of defence for frames where it still slips through.
+        if (Math.abs(interval) <= 2) return otherStrength > strength / 0.3;
+        if (HARMONIC_INTERVALS.includes(Math.abs(interval))) {
+          return otherStrength > strength / 0.5;
+        }
+        return false;
       });
     });
-    return kept.sort((a, b) => a.start - b.start || a.midi - b.midi);
+    kept.sort((a, b) => a.start - b.start || a.midi - b.midi);
+
+    // Legato fill: a note's written length runs to the next note
+    // in its staff when the only gap is the decay tail falling
+    // below the trim threshold. Through a small speaker a legato
+    // quarter decays to a fraction of its peak well before the
+    // next attack, and the trimmed length was written as an
+    // eighth plus an eighth rest the player never played. The
+    // gap counts as decay, not silence, when it is short, or
+    // when this pitch is still being detected in the samples
+    // right up to the next attack (ringing into it). A real rest
+    // — a breath, a thinking pause — leaves a longer gap with no
+    // samples of the pitch near the next start, and stays a rest.
+    for (const note of kept) {
+      const staffTreble = note.midi >= 60;
+      let nextStart: number | null = null;
+      for (const other of kept) {
+        if (other === note || (other.midi >= 60) !== staffTreble) continue;
+        if (other.start > note.start + 0.09 && (nextStart == null || other.start < nextStart)) {
+          nextStart = other.start;
+        }
+      }
+      if (nextStart == null) continue;
+      const gap = nextStart - (note.start + note.dur);
+      if (gap <= 0) continue;
+      // Ringing through the gap, not just attack leakage in the
+      // sample right before the next start (which a rest followed
+      // by the same pitch would also produce): the pitch must
+      // still be detected both after the trimmed end and near
+      // the next attack.
+      const pitchInSamples = (from: number, to: number) =>
+        samples.some(
+          (sample) =>
+            sample.t >= from &&
+            sample.t < to &&
+            sample.notes.some((detected) => detected.midi === note.midi),
+        );
+      const ringingIntoNext =
+        pitchInSamples(note.start + note.dur, nextStart - 0.2) &&
+        pitchInSamples(nextStart - 0.2, nextStart);
+      if (gap <= 0.32 || ringingIntoNext) {
+        note.dur = Math.min(3, nextStart - note.start);
+      }
+    }
+    return kept;
   }
 
   private monoNoteEventsBetween(fromT: number, toT: number): NoteEvent[] {
