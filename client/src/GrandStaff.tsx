@@ -41,6 +41,7 @@ import type {
   QuantizedOverlay,
   StaffKind,
 } from "./notation";
+import { scorePxPerUnit } from "./notation";
 import { MUSIC_GLYPHS, TIME_SIG_DIGITS, type MusicGlyph } from "./glyphs";
 
 // Not a score: the dominant pitch flows right-to-left as a rounded bar,
@@ -758,9 +759,10 @@ function glyphPath(glyph: MusicGlyph): Path2D {
 
 // Minimum center-to-center distance from the previous notehead
 // to each accidental-bearing notehead, in layout units (one unit
-// ≈ 31px; at the tallest feedback size a staff space is about
-// 17px, so one unit ≈ 1.85 staff spaces — the conversion these
-// minima are figured with, so they hold at every size). The
+// is at least 31px at the standard score scale; at the tallest
+// feedback size a staff space is about 17px, so one unit is at
+// least ≈ 1.85 staff spaces — the conversion these minima are
+// figured with, so they hold at every size). The
 // distance must hold, in staff spaces: the previous head's half
 // width (0.55; or 1.14 when that note is dotted — head, dot
 // beside it, and the dot's own half width), a clear gap, the
@@ -961,19 +963,21 @@ export function GrandStaff({
       ? Math.max(FEEDBACK_WINDOW_SEC, spanMax - spanMin + 1)
       : FEEDBACK_WINDOW_SEC;
   // The written score is spaced like an ordinary score, not
-  // stretched to the time it took: 31px per spacing unit on the
-  // shared beat grid, one constant beat width inside each bar,
-  // set by that bar's most packed beat (a quarter-note bar's beat
-  // about 24px; a bar whose densest beat holds eighths or
-  // sixteenths is wider, a bar of long notes or rests narrower).
-  // The width reserves room past the final barline so it is never
-  // clipped at the scroll end. Longer performances scroll
-  // sideways instead of squeezing, a short one is never stretched
-  // to fill the frame, and the score width never inherits the raw
-  // trace's time-proportional width.
+  // stretched to the time it took: one constant beat width inside
+  // each bar on the shared beat grid, set by that bar's most
+  // packed beat (a bar whose densest beat holds eighths or
+  // sixteenths is wider, a bar of long notes or rests narrower),
+  // drawn at the standard scale where about two quarter-note-only
+  // 4/4 bars fit a portrait phone's width past the clefs (see
+  // scorePxPerUnit in notation.ts). The width reserves room past
+  // the final barline so it is never clipped at the scroll end.
+  // Longer performances scroll sideways instead of squeezing, a
+  // short one is never stretched to fill the frame, and the score
+  // width never inherits the raw trace's time-proportional width.
+  const pxPerUnit = scorePxPerUnit(viewportW);
   const scoreW = quantized
     ? 178 +
-      scoreLayout(quantized, accidentalNeeds(quantized)).totalUnits * 31 +
+      scoreLayout(quantized, accidentalNeeds(quantized)).totalUnits * pxPerUnit +
       (accidentalNeeds(quantized).has(0) ? 30 : 0)
     : 0;
   const contentW =
@@ -1188,15 +1192,14 @@ export function GrandStaff({
         ? staffSpace * (1.35 + Math.max(0, (accNeeds.get(0)?.insetSpaces ?? 2.2) - 2.2))
         : 0);
     const layout = quantized ? scoreLayout(quantized, accNeeds) : null;
-    // 31px per unit is the engraved size the spacing minima are
-    // figured at; a short score keeps that size instead of being
-    // stretched to fill the frame (which blew its bars up), and
-    // a long one scrolls at the same size.
-    const pxPerUnit = layout
-      ? Math.min(31, Math.max(25, (width - scoreX0 - 56) / Math.max(1, layout.totalUnits)))
-      : 0;
+    // pxPerUnit is the standard scale from the viewport width
+    // (about two quarter-note-only bars across a portrait phone);
+    // it does not depend on how long this score is, so a short
+    // score is never stretched to fill the frame and a long one
+    // scrolls at the same size.
+    const unitPx = layout ? pxPerUnit : 0;
     const xForBeat = (beatPos: number) =>
-      scoreX0 + (layout?.unitsAt(beatPos) ?? beatPos) * pxPerUnit;
+      scoreX0 + (layout?.unitsAt(beatPos) ?? beatPos) * unitPx;
     // The raw pitch trace, placed on the written beat grid: each
     // detected note's raw start is anchored to its notehead's beat
     // position (per staff, since the two hands are detected
@@ -2189,13 +2192,20 @@ export function GrandStaff({
         if (p.x < clefColumn - rx * 3 || p.x > width + rx) return;
         const headRx = p.headRx;
         g.strokeStyle = colors.text;
-        g.lineWidth = 1;
+        // Ledger lines (加線) run clearly past the head on both
+        // sides — about a third of a staff space — and at nearly
+        // full ink, so a note outside the staff (middle C between
+        // the staves, say) reads at a glance instead of the line
+        // hiding behind the head. The extension stays inside the
+        // accidental clearance (0.38 spaces) so a sign to the left
+        // never sits on the line.
+        g.lineWidth = 1.25;
         for (const ledger of ledgerStepsFor(p.step, p.note.staff)) {
           const ly = Math.round(yForStep(ledger)) + 0.5;
-          g.globalAlpha = 0.7;
+          g.globalAlpha = 0.9;
           g.beginPath();
-          g.moveTo(p.headX - headRx - staffSpace * 0.15, ly);
-          g.lineTo(p.headX + headRx + staffSpace * 0.15, ly);
+          g.moveTo(p.headX - headRx - staffSpace * 0.32, ly);
+          g.lineTo(p.headX + headRx + staffSpace * 0.32, ly);
           g.stroke();
         }
         g.globalAlpha = 1;
@@ -2797,7 +2807,7 @@ export function GrandStaff({
       g.strokeStyle = colors.surface;
       g.stroke();
     }
-  }, [active, compact, quantized, musicFontReady, staffGapSteps]);
+  }, [active, compact, quantized, musicFontReady, staffGapSteps, pxPerUnit]);
 
   useEffect(() => {
     const onResize = () => draw();
