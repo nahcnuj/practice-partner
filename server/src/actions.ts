@@ -10,6 +10,19 @@
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
 import { desc, eq } from "drizzle-orm";
 import * as schema from "./schema";
+import {
+  buildCoachPrompt,
+  fallbackFeedback,
+  type PreviousPractice,
+} from "./coaching";
+import {
+  confirmChatShare as confirmShareAttempt,
+  resolveShareStatus,
+  startChatShare,
+  type ShareAttempt,
+  type ShareStore,
+  type TaskLifecycle,
+} from "./chat-share";
 
 const modeSchema = z.enum(["piano", "band", "voice", "other"]);
 
@@ -98,130 +111,82 @@ function toSession(row: typeof schema.sessions.$inferSelect) {
   };
 }
 
-const MODE_LABEL: Record<Mode, string> = {
-  piano: "ピアノ",
-  band: "軽音楽（バンド）",
-  voice: "声・発声",
-  other: "楽器の練習",
-};
-
-function describeFeatures(mode: Mode, memo: string | null, f: Features): string {
-  const lines = [
-    `楽器・形態: ${MODE_LABEL[mode]}`,
-    memo ? `曲名・メモ: ${memo}` : null,
-    // The pitch contour is the center of the verbalization: which notes,
-    // in what order, moving how. Register ratios and counts are only
-    // background and are deliberately not described.
-    f.pitchContour
-      ? `音程の流れ（中心の材料）: ${f.pitchContour}`
-      : `音程の流れ: はっきり読み取れなかった`,
-    `演奏時間: 約${Math.round(f.durationSec)}秒`,
-    // Pause counts are deliberately not described: stopping to check or
-    // think is ordinary practice, and surfacing the gaps made every
-    // segment's words fixate on them.
-    `一番長く続いた流れ: 約${Math.round(f.longestStretchSec)}秒`,
-    f.tempoBpm
-      ? `音の間隔から見たテンポの目安: およそ BPM ${Math.round(f.tempoBpm)}（細かい音符を含む可能性があり、あくまで目安）`
-      : null,
-    // A weak reading leans on the ordinary grouping (an even
-    // sequence heard in four); pass it on as that kind of musical
-    // common sense, not as a finding, so the words can group the
-    // playing the way a listener would without asserting a meter.
-    f.meter
-      ? f.meter.confidence >= 0.6
-        ? `拍子の推定: ${f.meter.beatsPerBar}/4 拍子あたり（アクセントからの推定で、断定はしないこと）`
-        : `拍子の捉え方: アクセントの手がかりは弱く、よくある${f.meter.beatsPerBar}/4として区切って捉えた目安（確信度は低め）。拍子を断定せず、触れるなら「${f.meter.beatsPerBar}つずつのまとまり」のように軽く触れる程度にすること`
-      : null,
-    f.intervalCv != null
-      ? `音の間隔のばらつき: ${f.intervalCv < 0.25 ? "小さい（安定している）" : f.intervalCv < 0.5 ? "中くらい" : "大きい（揺れがある）"}`
-      : null,
-    f.dynamicsCv != null
-      ? `音量の変化: ${f.dynamicsCv < 0.35 ? "控えめで均一" : f.dynamicsCv < 0.7 ? "ほどよくある" : "大きく動いている"}`
-      : null,
-  ];
-  return lines.filter(Boolean).join("\n");
-}
-
-// Deterministic fallback so the companion always answers, even if the
-// model call fails. Grounded only in the measured summary. `midPractice`
-// words are spoken while the player keeps playing, so they never close
-// the session.
-function fallbackFeedback(mode: Mode, f: Features, midPractice = false): Feedback {
-  const mins = f.durationSec >= 90 ? `約${Math.round(f.durationSec / 60)}分` : `約${Math.round(f.durationSec)}秒`;
-  const heardParts: string[] = [
-    f.pitchContour
-      ? `${mins}、聴かせてくれてありがとう。${f.pitchContour}、という流れだったよ。`
-      : `${mins}、聴かせてくれてありがとう。流れができていたよ。`,
-  ];
-  if (f.longestStretchSec >= 20) {
-    heardParts.push(`約${Math.round(f.longestStretchSec)}秒続いた流れは、いい集中だったと思う。`);
-  }
-
-  let nextStep: string;
-  if (mode === "voice" && f.longestStretchSec >= 8) {
-    nextStep = "次は同じ音を母音を変えて（あ・え・い・お・う）一度ずつ伸ばしてみようか。息を細く長く、喉は楽なまま。";
-  } else if (mode === "voice") {
-    nextStep = "次は楽な高さの音を一つ選んで、息を細く長く伸ばしてみようか。無理に高くしなくて大丈夫。";
-  } else if (f.lowRatio < 0.12 && mode === "piano") {
-    nextStep = "次は左手だけを一度通して、低音の入る場所を確認してみよう。そのあと両手で、左手の音を少しだけ意識して弾くとバランスが変わるはず。";
-  } else if (f.intervalCv != null && f.intervalCv >= 0.5) {
-    nextStep = "次はテンポを落として、拍を声に出しながら（1・2・3・4）短い範囲だけ繰り返してみよう。安定したら少しずつ戻して。";
-  } else if (midPractice && f.longestStretchSec >= 15) {
-    nextStep = "この流れのまま、もう一度同じところを通してみようか。そのままの調子で大丈夫、聴いてるよ。";
-  } else {
-    nextStep = "次は今の流れのまま、もう一度だけ通してみよう。2回目で楽になるところと、まだ引っかかるところの違いを感じてみて。";
-  }
-
-  return {
-    heard: heardParts.join(""),
-    nextStep,
-    closing: midPractice
-      ? "そのまま続けて大丈夫。聴き続けてるよ。"
-      : "今日はここまででも十分。気が向いたら、もう一回だけ聴かせて。",
-  };
-}
-
+// Coaching words live in ./coaching (pure, unit-tested): title and
+// practice shape first, a concrete way to turn the run into
+// practice, never a list of note names. The model phrases it; the
+// deterministic fallback is held to the same reading.
 async function coach(
   ctx: Ctx,
   mode: Mode,
   memo: string | null,
   f: Features,
-  previous: { nextStep: string; durationSec: number } | null,
+  previous: PreviousPractice | null,
   midPractice = false,
 ): Promise<Feedback> {
-  const previousNote = previous
-    ? previous.durationSec > 0
-      ? `\n\n前回の練習: 約${Math.round(previous.durationSec)}秒。前回提案した次の一手は「${previous.nextStep}」だった。変化があれば自然に触れてよいが、無理に比べなくてよい。`
-      : `\n\n直前の区切りで提案した次の一手は「${previous.nextStep}」だった。同じ提案を繰り返さず、変化があれば自然に触れてよい。`
-    : "";
-  const voiceNote =
-    mode === "voice"
-      ? `\n\nこれは声・発声の練習です。右手・左手や楽器の話はしないこと。次の一手は発声向けに（息を細く長く伸ばす、母音を変えて同じ音を出す、楽な音域から少しずつ移る、など）。音程の正確さは判定せず、喉に負担のかかる提案（無理に高い・大きい声など）はしないこと。`
-      : "";
-  const midNote = midPractice
-    ? `\n\nこれは練習の途中で、演奏を止めずに届ける声かけです。相手はこの言葉を読みながら弾き続けているかもしれないので、短く、邪魔にならないように。練習の終わりのような言い方はしないこと。流れがよければ、次の一手は「そのままもう一度通してみようか」のような続ける提案でよい。`
-    : "";
-  const prompt = `あなたは音楽練習に付き合う、隣で聴いている練習相手です。演奏そのものではなく、端末が音から読み取った要約だけが渡されます。
-
-${describeFeatures(mode, memo, f)}${previousNote}${voiceNote}${midNote}
-
-この要約をもとに、演奏を聴いたうえでの声かけを日本語で作ってください。
-- 点数・採点・順位は付けない。正確さの判定もしない。速さのことは「脈拍」ではなく「テンポ」と言う。
-- 練習では、区切って止まることや間が空くことは普通です（確認したり考えたりするため）。間や停止を指摘したり、問題として扱ったりしないこと。「間が空いた」「止まった」「つまずき」のような言い方はしない。次の一手も、間をなくすことを前提にしない。
-- 声かけの中心は音程の流れです。どの音をどういう順序・動きで鳴らしたか（同じ高さの繰り返し、少しずつ上がる／下がる、伸ばしながら動く、など）を聴いたうえで言葉にすること。音名は端末の推定による近似なので「ソ4あたり」のように幅を持たせ、正確な採譜としては断定しない。間違えた箇所や楽譜との一致も断定しない。音程の流れに「ド3＋ミ4」のような＋表記や右手・左手の並びが含まれる場合は、同時に鳴った和音・両手の重なりとして扱い、和音の構成音を順番に弾いた旋律のように語らないこと。右手と左手の両方が聴こえたら、両方に自然に触れ、次の一手は必要に応じて片手ずつの確認や両手の合わせ方に結びつけてよい。ただし音の振り分けは高さによる推定なので、どちらの手がどうだったかは断定しない。
-- heard: 聴いた感じを${midPractice ? "1〜2" : "2〜3"}文で。音程の流れ（同じ音の繰り返しか、上がっていったか、など）に必ず自然に触れる。具体的な数字は1つまで。励ましは大げさにせず、実際に聴こえた流れに触れる。
-- nextStep: 次にやることを1つだけ、音程の流れを踏まえて具体的に（同じ高さが続いたなら隣の音へ移ってみる、上がっていく流れならその先を伸ばす、短い範囲を繰り返す、片手ずつ、テンポを落とす、など）。1〜2文。「次は〜してみようか」のような誘う言い方で。
-- closing: ${midPractice ? "弾き続けながら受け取れる、短い相づち一言。「聴いてるよ」のような安心感があってよい。" : "練習を続ける気が起きにくい人にも届く、短い一言。5分で終えてもいい、という軽さがあってよい。"}
-- 言葉遣いは親しい相手への自然な日本語。敬語に寄せすぎない。`;
-
   try {
-    return await ctx.inference.complete(prompt, {
-      schema: feedbackSchema,
-      timeout_secs: 60,
-    });
+    return await ctx.inference.complete(
+      buildCoachPrompt(mode, memo, f, previous, midPractice),
+      {
+        schema: feedbackSchema,
+        timeout_secs: 60,
+      },
+    );
   } catch {
-    return fallbackFeedback(mode, f, midPractice);
+    return fallbackFeedback(mode, memo, f, previous, midPractice);
   }
+}
+
+function toPrevious(
+  row: typeof schema.sessions.$inferSelect,
+  sameSong: boolean,
+): PreviousPractice {
+  return {
+    memo: row.memo,
+    durationSec: row.durationSec,
+    longestStretchSec: row.longestStretchSec,
+    nextStep: row.nextStep,
+    sameSong,
+  };
+}
+
+// Chat-share attempt storage, adapted to the pure logic in
+// ./chat-share so tests can drive it with a test double.
+function shareStore(ctx: Ctx): ShareStore {
+  const db = ctx.db<typeof schema>();
+  return {
+    async insert(attempt) {
+      await db.insert(schema.chatShares).values({
+        attemptId: attempt.attemptId,
+        sessionId: attempt.sessionId,
+        taskId: attempt.taskId,
+        status: attempt.status,
+        detail: attempt.detail,
+      });
+    },
+    async update(attemptId, patch) {
+      await db
+        .update(schema.chatShares)
+        .set({ ...patch, updatedAt: new Date() })
+        .where(eq(schema.chatShares.attemptId, attemptId));
+    },
+    async get(attemptId) {
+      const [row] = await db
+        .select()
+        .from(schema.chatShares)
+        .where(eq(schema.chatShares.attemptId, attemptId))
+        .limit(1);
+      if (!row) return null;
+      const attempt: ShareAttempt = {
+        attemptId: row.attemptId,
+        sessionId: row.sessionId,
+        taskId: row.taskId,
+        status: row.status,
+        detail: row.detail,
+        createdAtMs: row.createdAt.getTime(),
+      };
+      return attempt;
+    },
+  };
 }
 
 export const Actions = {
@@ -296,8 +261,14 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       const memo = args.memo?.trim() ? args.memo.trim() : null;
-      const previous = args.previousNextStep
-        ? { nextStep: args.previousNextStep, durationSec: 0 }
+      const previous: PreviousPractice | null = args.previousNextStep
+        ? {
+            memo,
+            durationSec: 0,
+            longestStretchSec: 0,
+            nextStep: args.previousNextStep,
+            sameSong: false,
+          }
         : null;
       const feedback = await coach(ctx, args.mode, memo, args.features, previous, true);
       return { feedback };
@@ -322,14 +293,27 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const memo = args.memo?.trim() ? args.memo.trim() : null;
 
-      const [latest] = await db
-        .select()
-        .from(schema.sessions)
-        .orderBy(desc(schema.sessions.id))
-        .limit(1);
-      const previous = latest
-        ? { nextStep: latest.nextStep, durationSec: latest.durationSec }
-        : null;
+      // Compare against the previous session of the same piece
+      // when the title is known — "短い確認から通しへ" is the change
+      // worth naming. Only without a title does the latest session
+      // of any kind stand in.
+      let previous: PreviousPractice | null = null;
+      if (memo) {
+        const [sameSong] = await db
+          .select()
+          .from(schema.sessions)
+          .where(eq(schema.sessions.memo, memo))
+          .orderBy(desc(schema.sessions.id))
+          .limit(1);
+        if (sameSong) previous = toPrevious(sameSong, true);
+      } else {
+        const [latest] = await db
+          .select()
+          .from(schema.sessions)
+          .orderBy(desc(schema.sessions.id))
+          .limit(1);
+        if (latest) previous = toPrevious(latest, false);
+      }
 
       const feedback = await coach(ctx, args.mode, memo, args.features, previous);
 
@@ -364,24 +348,19 @@ export const Actions = {
   }),
 
   // Manual, one-shot handoff: the user taps "チャットで話す" after a
-  // session (or on a past record) and Muse picks the summary up in chat.
-  // Never fired automatically per segment — the conversation should not
-  // fill up while the user is playing.
-  //
-  // spawnTask starts a detached background agent whose own reply is NOT
-  // shown to the user, and it has no chat-destination option. The first
-  // version only asked that agent, in passing, to speak in the side chat;
-  // nothing arrived and the UI still claimed success. So now the message
-  // spells out the exact steps (instruct the side chat's agent through
-  // the chat-instruction tool), every tap is a fresh attempt with its own
-  // id (no dedupe key that could swallow a re-send), and the agent must
-  // confirm delivery back through confirmChatShare. The UI polls the
-  // attempt and shows sending / delivered / failed with a re-send button.
+  // session (or on a past record) and Muse picks the summary up in
+  // the side chat. Never fired automatically per segment — the
+  // conversation should not fill up while the user is playing.
+  // The delivery logic (attempt recording, relay message, status
+  // resolution) lives in ./chat-share and is unit-tested with the
+  // external send replaced by a double; this action only wires it
+  // to the database and ctx.agent.spawnTask.
   shareSessionToChat: defineAction({
     description:
-      "Hands one saved practice session's verbalized summary to Muse in chat so the user can talk it over there; only runs when the user asks. Returns an attempt id whose delivery can be polled.",
+      "Hands one saved practice session's verbalized summary to Muse in the side chat so the user can talk it over there; only runs when the user asks. Returns an attempt id whose delivery can be polled. Set test to label the message as a delivery test.",
     request: z.object({
       id: z.number().int().positive(),
+      test: z.boolean().default(false),
     }),
     response: z.object({
       ok: z.boolean(),
@@ -398,90 +377,22 @@ export const Actions = {
       if (!row) {
         return { ok: false, attemptId: null, error: "その記録が見つからなかった。" };
       }
-      const attemptId = `share-${row.id}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      await db.insert(schema.chatShares).values({
-        attemptId,
-        sessionId: row.id,
-        status: "pending",
-      });
-      const dateLabel = row.createdAt.toLocaleString("ja-JP", {
-        timeZone: "Asia/Tokyo",
-        month: "numeric",
-        day: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-      });
-      const numbers = [
-        row.pitchContour
-          ? `音程の流れ（近似の音名と動き）: ${row.pitchContour}`
-          : `音程の流れ: はっきり読み取れなかった`,
-        `演奏時間: 約${Math.round(row.durationSec)}秒`,
-        `一番長く続いた流れ: 約${Math.round(row.longestStretchSec)}秒`,
-        row.tempoBpm ? `テンポの目安: BPM ${Math.round(row.tempoBpm)}` : null,
-      ]
-        .filter(Boolean)
-        .join("\n");
-      const summary = [
-        `日時: ${dateLabel}`,
-        `楽器・形態: ${MODE_LABEL[row.mode]}`,
-        row.memo ? `曲名・メモ: ${row.memo}` : null,
-        numbers,
-        `スペースで伝えた声かけ: ${row.heard}`,
-        `提案した次の一手: ${row.nextStep}`,
-      ]
-        .filter(Boolean)
-        .join("\n");
-      const message = [
-        "【要対応】「練習相手」スペースで、ユーザーが「チャットで話す」ボタンを押し、練習の要約をチャットで話したいと依頼しました。あなたはバックグラウンドタスクとして起動されており、あなた自身の最終回答はユーザーには表示されません。次の手順を必ず実行してください。",
-        [
-          "手順:",
-          "1. チャットへ指示を送るツール（chat の instruction 送信）を使い、サイドチャット chat_id: da400e8e-afa4-4688-bc92-59674435ab3b の担当エージェントへ、下の「渡す内容」をそのまま渡して指示してください。指示文には「この要約をもとに、このサイドチャットでユーザーに短く声をかけて会話を始めてください。無言で作業を始めないでください」と明記すること。",
-          "2. サイドチャットへ送れない場合のみ、メインチャットへ同じ内容を送ってください。",
-          `3. 送信できたら、このスペースの confirmChatShare アクションを attemptId: "${attemptId}"、delivered: true、detail: 送り先（"side" または "main"）で呼び出してください。どちらにも送れなかった場合は delivered: false、detail: 失敗の理由、で呼び出してください。確認の呼び出しなしにタスクを終えないでください。ユーザーはスペース画面でこの確認を待っています。`,
-        ].join("\n"),
-        `渡す内容:\n${summary}`,
-        "話し方の注意（渡す内容に含めてください）: 要約をそのまま貼り直すのではなく、隣で聴いていた相手として会話を始める。音名や数字はマイク音から端末が読み取った近似で、正確な採譜ではない。ただし音程の流れ（同じ高さの繰り返しか、少しずつ上がっていったか、など）は会話の中心として触れてよい。「ド3＋ミ4」のような＋表記は同時に鳴った和音、右手・左手の並びは両手の重なりとして扱い、和音の構成音を旋律のように語らないこと。間違えた箇所は断定しない。点数や採点はしない。練習で区切って止まる・間が空くのは普通なので、そこを指摘しない。次の一手の感触を聞くなど、ユーザーが返しやすい問いかけを1つ添えるとよい。記録の編集や削除はしない。",
-      ].join("\n\n");
-      try {
-        const result = await ctx.agent.spawnTask(message, {
-          expectsAction: "confirmChatShare",
-          // Every tap is a new attempt; never single-flight a re-send
-          // into an earlier attempt that may have died invisibly.
-          allowParallel: true,
-        });
-        if (!result.ok) {
-          await db
-            .update(schema.chatShares)
-            .set({ status: "failed", detail: result.error, updatedAt: new Date() })
-            .where(eq(schema.chatShares.attemptId, attemptId));
-          return {
-            ok: false,
-            attemptId,
-            error: "チャットへ渡せなかった。もう一度送ってみて。",
-          };
-        }
-        await db
-          .update(schema.chatShares)
-          .set({ taskId: result.taskId, updatedAt: new Date() })
-          .where(eq(schema.chatShares.attemptId, attemptId));
-        return { ok: true, attemptId, error: null };
-      } catch {
-        await db
-          .update(schema.chatShares)
-          .set({ status: "failed", detail: "spawnTask threw", updatedAt: new Date() })
-          .where(eq(schema.chatShares.attemptId, attemptId));
-        return {
-          ok: false,
-          attemptId,
-          error: "チャットへ渡せなかった。もう一度送ってみて。",
-        };
-      }
+      return startChatShare(
+        {
+          store: shareStore(ctx),
+          spawn: (message, options) => ctx.agent.spawnTask(message, options),
+          now: () => Date.now(),
+          random: () => Math.random().toString(36).slice(2, 8),
+        },
+        row,
+        { test: args.test },
+      );
     },
   }),
 
-  // Called by the spawned handoff agent once it has (or has not) reached
-  // the chat. This is the only signal that turns "sending" into
-  // "delivered" on screen.
+  // Called by the spawned handoff agent once it has (or has not)
+  // reached the chat. This is the only signal that turns "sending"
+  // into "delivered" on screen.
   confirmChatShare: defineAction({
     description:
       "Records whether a chat handoff attempt actually reached the chat; called by the background handoff agent.",
@@ -492,18 +403,14 @@ export const Actions = {
     }),
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
-      const updated = await db
-        .update(schema.chatShares)
-        .set({
-          status: args.delivered ? "delivered" : "failed",
-          detail: args.detail,
-          updatedAt: new Date(),
-        })
-        .where(eq(schema.chatShares.attemptId, args.attemptId))
-        .returning();
-      ctx.invalidateQueries();
-      return { ok: updated.length > 0 };
+      const ok = await confirmShareAttempt(
+        shareStore(ctx),
+        args.attemptId,
+        args.delivered,
+        args.detail,
+      );
+      if (ok) ctx.invalidateQueries();
+      return { ok };
     },
   }),
 
@@ -517,35 +424,71 @@ export const Actions = {
       detail: z.string().nullable(),
     }),
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
-      const [row] = await db
-        .select()
-        .from(schema.chatShares)
-        .where(eq(schema.chatShares.attemptId, args.attemptId))
-        .limit(1);
-      if (!row) return { status: "unknown" as const, detail: null };
-      if (row.status === "pending" && row.taskId) {
-        // If the background agent ended without confirming, the handoff
-        // is not coming: fail it now so the UI can offer a re-send
-        // instead of spinning until the client-side timeout.
+      const store = shareStore(ctx);
+      const attempt = await store.get(args.attemptId);
+      let taskStatus: TaskLifecycle = null;
+      if (attempt?.status === "pending" && attempt.taskId) {
+        // If the background agent ended without confirming, the
+        // handoff is not coming: fail it now so the UI can offer a
+        // re-send instead of spinning until the client-side timeout.
         try {
-          const task = await ctx.agent.status(row.taskId);
-          if (task.status === "failed" || task.status === "completed") {
-            const detail =
-              task.status === "failed"
-                ? "受け渡しの作業が失敗した"
-                : "受け渡しの確認が返ってこなかった";
-            await db
-              .update(schema.chatShares)
-              .set({ status: "failed", detail, updatedAt: new Date() })
-              .where(eq(schema.chatShares.attemptId, args.attemptId));
-            return { status: "failed" as const, detail };
-          }
+          const task = await ctx.agent.status(attempt.taskId);
+          taskStatus = task.status;
         } catch {
-          // Status lookup is best-effort; the client timeout still applies.
+          // Status lookup is best-effort; the timeout still applies.
         }
       }
-      return { status: row.status, detail: row.detail };
+      const resolved = resolveShareStatus(attempt, taskStatus, Date.now());
+      if (resolved.persistFailed && attempt) {
+        await store.update(attempt.attemptId, {
+          status: "failed",
+          detail: resolved.detail,
+        });
+      }
+      return { status: resolved.status, detail: resolved.detail };
+    },
+  }),
+
+  // Diagnosis for the handoff chain: recent attempts with their
+  // status and failure detail, so a send that did not arrive can be
+  // traced instead of guessed at.
+  listChatShares: defineAction({
+    description:
+      "Lists recent chat handoff attempts with status and failure detail, newest first, for diagnosing delivery.",
+    request: z.object({
+      limit: z.number().int().positive().max(50).default(10),
+    }),
+    response: z.object({
+      shares: z.array(
+        z.object({
+          attemptId: z.string(),
+          sessionId: z.number(),
+          status: z.enum(["pending", "delivered", "failed"]),
+          detail: z.string().nullable(),
+          hasTask: z.boolean(),
+          createdAt: z.string(),
+          updatedAt: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.chatShares)
+        .orderBy(desc(schema.chatShares.createdAt))
+        .limit(args.limit);
+      return {
+        shares: rows.map((row) => ({
+          attemptId: row.attemptId,
+          sessionId: row.sessionId,
+          status: row.status,
+          detail: row.detail,
+          hasTask: row.taskId != null,
+          createdAt: row.createdAt.toISOString(),
+          updatedAt: row.updatedAt.toISOString(),
+        })),
+      };
     },
   }),
 

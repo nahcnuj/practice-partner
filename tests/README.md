@@ -14,6 +14,15 @@ package — so they run the same with or without `node_modules`.
 CI still runs `bun ci` first, so the locked dependency versions
 are what is installed when the tests run.
 
+`coaching.test.ts` and `chat-share.test.ts` import the pure logic
+in `server/src/coaching.ts` / `server/src/chat-share.ts` (no SDK
+imports). The chat-share tests replace the external send
+(`ctx.agent.spawnTask` and the background agent's relay into the
+side chat) with a test double and pin destination, step order,
+success/failure recording, and re-send behaviour; real delivery
+is verified by a labelled test send (`shareSessionToChat` with
+`test: true`), not in CI.
+
 ## How the replay works
 
 `replay.ts` plays a recorded session back through the real
