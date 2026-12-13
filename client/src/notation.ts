@@ -19,10 +19,13 @@ import type { FeatureSummary } from "./audio";
 // Feedback score: the detected notes quantized onto the estimated beat
 // grid and written as notation — proper note values (dotted notes,
 // ties across barlines and across the half-bar in 4/4), rests in the
-// gaps, beamed eighths, accidentals, and, when a meter was estimated,
+// gaps, beamed eighths, accidentals, and, when a meter was read,
 // a time signature and barlines. Everything here is an estimate; the
-// caption says so, and a meter is only written when the accent
-// pattern supported one (see estimateMeter in audio.ts). The raw
+// caption says so, and hedges by the reading's confidence. A
+// low-confidence reading (weak or even accents leaning on the 4/4
+// prior, see estimateMeter in audio.ts) is still written with
+// barlines: a score without them is unreadable, and the caption —
+// not missing barlines — is where the uncertainty belongs. The raw
 // pitch trace stays underneath, pale and thick — up to about
 // two-thirds of a staff space. The trace is the raw detected
 // pitch, so it runs continuously wherever the sound continued,
@@ -81,18 +84,20 @@ export interface QuantizedOverlay {
 //    keeps visible (no dotted quarter starting on beat 2 of 4/4,
 //    no half note starting on beat 2 or 4 of 4/4, and so on);
 //  - rests show the beats: a two-beat (half) rest only on beat 1
-//    or 3 of a confirmed 4/4, and a whole-bar rest only in a
-//    confirmed meter; with no meter estimated (no barlines drawn)
-//    a long silence is quarter rests, one per beat, never a half
-//    or whole rest implying a bar that was not established.
+//    or 3 of a written 4/4, and a whole-bar rest only when a meter
+//    is written; with no meter read (no barlines drawn) a long
+//    silence is quarter rests, one per beat, never a half or
+//    whole rest implying a bar that was not established.
 export function quantizeNotes(features: FeatureSummary): QuantizedOverlay | null {
   if (features.tempoBpm == null || features.notes.length < 2) return null;
   const beatSec = 60 / features.tempoBpm;
   const first = features.notes[0];
   if (!first) return null;
   const origin = first.start;
-  const beatsPerBar =
-    features.meter && features.meter.confidence >= 0.6 ? features.meter.beatsPerBar : null;
+  // Any meter reading is written, whatever its confidence: the
+  // caption hedges weak readings, but the barlines stay so the
+  // score can be read. Null means no meter could be read at all.
+  const beatsPerBar = features.meter ? features.meter.beatsPerBar : null;
   const layoutBeatsPerBar = beatsPerBar ?? 4;
   const phase = features.meter?.phase ?? 0;
   const firstDownbeatBeat =
@@ -129,12 +134,12 @@ export function quantizeNotes(features: FeatureSummary): QuantizedOverlay | null
       let value: number;
       if (forRest) {
         // Rests keep the beats visible: a two-beat (half) rest only
-        // on beat 1 or 3 of a confirmed 4/4 — it means "half the
-        // bar", so when no meter was estimated and no barlines are
+        // on beat 1 or 3 of a written 4/4 — it means "half the
+        // bar", so when no meter was read and no barlines are
         // drawn it would claim a bar that is not there; a long
         // silence is then written as quarter rests, one per beat.
         // (The whole-bar rest in addRests is likewise gated on a
-        // confirmed meter.) A dotted-eighth rest only on a beat,
+        // written meter.) A dotted-eighth rest only on a beat,
         // and below the beat only eighth and sixteenth rests.
         if (remaining >= 2 && beatsPerBar === 4 && inBar % 2 === 0 && onBeat) {
           value = 2;

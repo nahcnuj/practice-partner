@@ -123,8 +123,14 @@ function describeFeatures(mode: Mode, memo: string | null, f: Features): string 
     f.tempoBpm
       ? `音の間隔から見たテンポの目安: およそ BPM ${Math.round(f.tempoBpm)}（細かい音符を含む可能性があり、あくまで目安）`
       : null,
-    f.meter && f.meter.confidence >= 0.6
-      ? `拍子の推定: ${f.meter.beatsPerBar}/4 拍子あたり（アクセントからの推定で、断定はしないこと）`
+    // A weak reading leans on the ordinary grouping (an even
+    // sequence heard in four); pass it on as that kind of musical
+    // common sense, not as a finding, so the words can group the
+    // playing the way a listener would without asserting a meter.
+    f.meter
+      ? f.meter.confidence >= 0.6
+        ? `拍子の推定: ${f.meter.beatsPerBar}/4 拍子あたり（アクセントからの推定で、断定はしないこと）`
+        : `拍子の捉え方: アクセントの手がかりは弱く、よくある${f.meter.beatsPerBar}/4として区切って捉えた目安（確信度は低め）。拍子を断定せず、触れるなら「${f.meter.beatsPerBar}つずつのまとまり」のように軽く触れる程度にすること`
       : null,
     f.intervalCv != null
       ? `音の間隔のばらつき: ${f.intervalCv < 0.25 ? "小さい（安定している）" : f.intervalCv < 0.5 ? "中くらい" : "大きい（揺れがある）"}`
