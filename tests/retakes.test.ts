@@ -73,6 +73,60 @@ describe("detectRetakes", () => {
     expect(retake?.overlapBeats).toBeGreaterThanOrEqual(8);
   });
 
+  test("a short one-bar overlap after a brief hesitation is a retake", () => {
+    // Session 14's shape (「小さな世界」, 2026-12-13): stuck just
+    // into the next bar, a hesitation of under a beat and a
+    // half while trying to keep moving forward, back one bar,
+    // and only five clusters of overlap before new ground.
+    // Bars 1-3, one beat of bar 4, a 1.4-beat hesitation, back
+    // to bar 3, then bars 3-5 through.
+    const notes = [
+      ...barNotes(1, 0),
+      ...barNotes(2, 4),
+      ...barNotes(3, 8),
+      ...barNotes(4, 12, 1),
+      // gap: 1.4 beats from the last note to the restart
+      ...barNotes(3, 13.4),
+      ...barNotes(4, 17.4),
+      ...barNotes(5, 21.4),
+    ];
+    const retakes = detectRetakes(notes, 60, METER_44);
+    expect(retakes.length).toBe(1);
+    expect(retakes[0]?.atBeat).toBeCloseTo(13.4);
+    expect(retakes[0]?.backToBeat).toBe(8);
+    expect(retakes[0]?.connected).toBe(true);
+  });
+
+  test("two mis-detected clusters and a wobbling replay rhythm still match", () => {
+    // The replay is not metronomic and detection is fuzzy: two
+    // clusters read as unrelated pitches and one lands most of
+    // a beat late. That was session 14's other retake shape.
+    const replay = [
+      ...barNotes(3, 20),
+      ...barNotes(4, 24),
+      ...barNotes(5, 28),
+      ...barNotes(6, 32),
+    ].map((note) => ({ ...note }));
+    // Corrupt two replay clusters (beats 21 and 23) beyond
+    // recognition and push the beat-22 cluster late.
+    for (const note of replay) {
+      if (note.start === 21 || note.start === 23) note.midi += 6;
+      if (note.start === 22) note.start += 0.7;
+    }
+    const notes = [
+      ...barNotes(1, 0),
+      ...barNotes(2, 4),
+      ...barNotes(3, 8),
+      ...barNotes(4, 12),
+      ...barNotes(5, 16, 2),
+      ...replay,
+    ];
+    const retakes = detectRetakes(notes, 60, METER_44);
+    expect(retakes.length).toBe(1);
+    expect(retakes[0]?.atBeat).toBe(20);
+    expect(retakes[0]?.backToBeat).toBe(8);
+  });
+
   test("an in-tempo repeat from a downbeat is the music, not a retake", () => {
     // Bars 1-4 then bars 1-4 again, no gap: a chorus repeat.
     const notes = [
@@ -181,6 +235,7 @@ describe("splitScoreSegments: one grand staff per take", () => {
     expect(segments[0]?.retake).toBeNull();
     // The replay of bar 3 is numbered bar 3 again.
     expect(segments[1]?.firstBarNumber).toBe(3);
+    expect(segments[1]?.returnedToBarNumber).toBe(3);
     expect(segments[1]?.barNumberOffset).toBe(2);
     expect(segments[1]?.retake?.connected).toBe(true);
     // Each take carries only its own notes.

@@ -14,7 +14,7 @@
 // fuzzily because detection itself is fuzzy (phantom octaves,
 // a missed inner voice, a chord tone more or less): clusters
 // compare by pitch-class set, so an octave phantom does not
-// break a match, and one mismatched cluster inside a match is
+// break a match, and two mismatched clusters inside a match are
 // tolerated. What separates a retake from the piece's own
 // repeated phrases (a chorus coming round in tempo) is the
 // shape around it: a retake is preceded by a hesitation gap or
@@ -22,6 +22,22 @@
 // that was not a phrase boundary — and it overlaps ground just
 // covered (a little way back, not a whole section later). A
 // clean in-tempo repeat from a downbeat is left alone as music.
+//
+// The tolerances are set by a real miss (session 14, 「小さな
+// 世界」, 2026-12-13): the player got stuck, went back, and
+// replayed with only a short overlap, trying to keep moving
+// forward — 「ちょっとは前進させるのを意識はしてた」 — so the
+// hesitation was barely a beat and a half, the replay's rhythm
+// wobbled by up to a beat against the first pass, two clusters
+// in the match were mis-detected, and one overlap was only
+// five clusters / under three beats long. Every one of those
+// sat just outside the original thresholds, and the retake
+// read as a through-play. The guards that remain — a real
+// hesitation gap, a little way back (not a section later),
+// melodic variety in the match — are what keep the piece's
+// own repeats from being claimed: the same relaxed reading
+// finds nothing in the previous session's through-play of
+// the same piece.
 //
 // Pure module (no SDK, no React): the client engine, the server
 // coaching, and the tests all read retakes the same way.
@@ -131,37 +147,52 @@ export function detectRetakes(
         if (!a || !b) break;
         // Timing must roughly agree too: the same passage
         // replayed keeps its rhythm, a coincidental pitch match
-        // at a different spacing does not.
+        // at a different spacing does not. A beat of wobble is
+        // allowed — a player who just got stuck does not replay
+        // metronomically, and the first pass itself may have
+        // been the hesitant one.
         const offsetA = a.beat - backCluster.beat;
         const offsetB = b.beat - startCluster.beat;
-        if (Math.abs(offsetA - offsetB) > 0.75) break;
+        if (Math.abs(offsetA - offsetB) > 1.0) break;
         const sim = similarity(a, b);
         if (sim < 0.34) {
           misses += 1;
-          if (misses > 1) break;
+          // Two mis-detected clusters (a missed inner voice, a
+          // phantom) do not end the match; three in a short
+          // overlap would mean the match is mostly noise.
+          if (misses > 2) break;
         }
         simSum += sim;
         len += 1;
       }
-      if (len < 6) continue;
+      // A short overlap still counts: going back one bar and
+      // replaying five clusters is this player's natural move,
+      // and requiring six clusters / a full matched bar read
+      // exactly that as a through-play (session 14).
+      if (len < 5) continue;
       const meanSim = simSum / len;
-      if (meanSim < 0.62) continue;
+      if (meanSim < 0.58) continue;
       const matchedBeats =
         (clusters[j + len - 1]?.beat ?? startCluster.beat) - startCluster.beat;
-      if (matchedBeats < barQuarters) continue;
+      if (matchedBeats < 2.5) continue;
       // The match must carry melodic variety, not one repeated
-      // accompaniment figure.
+      // accompaniment figure. Three distinct top pitch classes
+      // is enough for a one-bar overlap, whose melody may only
+      // visit three notes.
       const distinctTops = new Set(
         clusters.slice(j, j + len).map((cluster) => cluster.topPc),
       ).size;
-      if (distinctTops < 4) continue;
+      if (distinctTops < 3) continue;
       // Retake shape vs musical repeat: the player stopped,
       // hesitated, and went back — so there is a gap before the
       // restart beyond the ordinary note spacing. Without that
       // evidence a repeated stretch is the piece repeating
       // itself (an accompaniment figure, a phrase coming
-      // round), however well it matches.
-      const hesitated = gapBeats >= 1.5;
+      // round), however well it matches. The bar is a beat and
+      // a third, not a beat and a half: a player trying to
+      // keep moving forward hesitates briefly, and session
+      // 14's restart gap measured 1.499 beats.
+      const hesitated = gapBeats >= 1.35;
       if (!hesitated) continue;
       candidates.push({
         i,

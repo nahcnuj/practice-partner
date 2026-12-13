@@ -557,6 +557,14 @@ export interface ScoreSegment {
   retake: Retake | null;
   /** Bar number of this take's first complete bar, as printed. */
   firstBarNumber: number;
+  /**
+   * Bar the player returned to (the bar containing the return
+   * point, which may be mid-bar, so it can be one less than
+   * firstBarNumber). This is the number the heading and the
+   * measure summary name: 「第○小節あたりへ戻って弾き直し」.
+   * Null for the first take.
+   */
+  returnedToBarNumber: number | null;
   barNumberOffset: number;
 }
 
@@ -573,7 +581,15 @@ export interface ScoreSegment {
 export function splitScoreSegments(features: FeatureSummary): ScoreSegment[] {
   const retakes = features.retakes ?? [];
   if (retakes.length === 0 || features.notes.length === 0) {
-    return [{ features, retake: null, firstBarNumber: 1, barNumberOffset: 0 }];
+    return [
+      {
+        features,
+        retake: null,
+        firstBarNumber: 1,
+        returnedToBarNumber: null,
+        barNumberOffset: 0,
+      },
+    ];
   }
   const meter = features.meter;
   const segments: ScoreSegment[] = [];
@@ -589,6 +605,7 @@ export function splitScoreSegments(features: FeatureSummary): ScoreSegment[] {
     let segmentMeter = meter;
     let barNumberOffset = 0;
     let firstBarNumber = 1;
+    let returnedToBarNumber: number | null = null;
     if (meter && retake) {
       const bpb = meter.beatsPerBar;
       const firstDownbeat = (bpb - (meter.phase % bpb)) % bpb;
@@ -607,16 +624,29 @@ export function splitScoreSegments(features: FeatureSummary): ScoreSegment[] {
         firstDownbeat,
       );
       firstBarNumber = Math.max(1, absoluteFirstBar);
+      returnedToBarNumber = Math.max(
+        1,
+        barNumberAtBeat(musicalStart, bpb, firstDownbeat),
+      );
       barNumberOffset = absoluteFirstBar - 1;
     }
     segments.push({
       features: { ...features, notes, meter: segmentMeter, retakes: [] },
       retake,
       firstBarNumber,
+      returnedToBarNumber,
       barNumberOffset,
     });
   }
   return segments.length > 0
     ? segments
-    : [{ features, retake: null, firstBarNumber: 1, barNumberOffset: 0 }];
+    : [
+        {
+          features,
+          retake: null,
+          firstBarNumber: 1,
+          returnedToBarNumber: null,
+          barNumberOffset: 0,
+        },
+      ];
 }

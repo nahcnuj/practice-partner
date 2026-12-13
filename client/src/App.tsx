@@ -1997,7 +1997,7 @@ function ScoreSegments({
             {segments.length > 1 && (
               <p className="mt-3 w-full max-w-md px-1 text-sm font-medium">
                 {segment.retake
-                  ? `${index + 1}つ目の捉え直し：第${segment.firstBarNumber}小節あたりへ戻って弾き直し（重なり約${overlapBars}小節${segment.retake.connected ? "、重なった部分を越えてつながった" : ""}）`
+                  ? `${index + 1}つ目の捉え直し：第${segment.returnedToBarNumber ?? segment.firstBarNumber}小節あたりへ戻って弾き直し（重なり約${overlapBars}小節${segment.retake.connected ? "、重なった部分を越えてつながった" : ""}）`
                   : `1つ目の捉え直し：第${segment.firstBarNumber}小節から`}
               </p>
             )}
