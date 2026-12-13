@@ -75,6 +75,18 @@ export interface QuantizedOverlay {
   // Layout grouping even when no meter was estimated (4-beat groups,
   // but no barlines or time signature are drawn then).
   layoutBeatsPerBar: number;
+  /**
+   * System (段) rendering flags, set by sliceQuantizedSystem when
+   * the score wraps onto several grand-staff rows instead of one
+   * horizontally scrolling strip. Absent means the whole score is
+   * one system: time signature and tempo mark shown, final
+   * barline at the end. Later systems repeat the clefs only, as
+   * engraved, and end with an ordinary barline.
+   */
+  showTimeSignature?: boolean;
+  showTempoMark?: boolean;
+  isFirstSystem?: boolean;
+  isFinalSystem?: boolean;
   // Beat position of the first downbeat (0 when the first note is the
   // downbeat, >0 for a pickup). Barlines sit every beatsPerBar from
   // there. Meaningless when beatsPerBar is null.
@@ -649,4 +661,92 @@ export function splitScoreSegments(features: FeatureSummary): ScoreSegment[] {
           barNumberOffset: 0,
         },
       ];
+}
+
+/**
+ * Beat positions where a system (段) may break: the start, every
+ * downbeat (the pickup, when there is one, is its own first
+ * segment so it packs together with the first complete bar), and
+ * the end of the written span. Breaking only at barlines keeps
+ * every bar whole on one row, the way a printed score wraps —
+ * the whole performance is then visible by scrolling the page
+ * down, never sideways, and the overlap of a retake can be
+ * compared bar by bar under the same numbers.
+ */
+export function scoreBarBoundaries(quantized: QuantizedOverlay): number[] {
+  const boundaries = [0];
+  const step = quantized.beatsPerBar ?? quantized.layoutBeatsPerBar;
+  for (
+    let bar = quantized.firstDownbeatBeat;
+    bar < quantized.endBeat - 1e-6;
+    bar += step
+  ) {
+    if (bar > 1e-6) boundaries.push(bar);
+  }
+  if (quantized.endBeat > (boundaries[boundaries.length - 1] ?? 0) + 1e-6) {
+    boundaries.push(quantized.endBeat);
+  }
+  return boundaries;
+}
+
+/**
+ * One system of the wrapped score: the notes and rests starting
+ * in [startBeat, endBeat), re-anchored so the system starts at
+ * beat 0. Bar numbers keep their original counting through
+ * barNumberOffset — the first bar of a later system prints the
+ * number it had in the whole score, which is what lets a heading
+ * like 「第25小節あたりへ戻って弾き直し」 be found on the staff
+ * at a glance. The origin shifts with the slice so the raw pitch
+ * trace (absolute seconds) still lands under its own noteheads.
+ * A tie crossing the break keeps its tie flags; the drawing
+ * shows a half-tie stub at each system edge, as engraved.
+ */
+export function sliceQuantizedSystem(
+  quantized: QuantizedOverlay,
+  startBeat: number,
+  endBeat: number,
+  options: { isFirst: boolean; isLast: boolean },
+): QuantizedOverlay {
+  const bpb = quantized.beatsPerBar;
+  const firstDownbeatBeat =
+    startBeat <= quantized.firstDownbeatBeat + 1e-6
+      ? quantized.firstDownbeatBeat - startBeat
+      : 0;
+  const barNumberOffset =
+    bpb != null
+      ? quantized.barNumberOffset +
+        barNumberAtBeat(startBeat, bpb, quantized.firstDownbeatBeat) -
+        barNumberAtBeat(0, bpb, firstDownbeatBeat)
+      : quantized.barNumberOffset;
+  return {
+    ...quantized,
+    notes: quantized.notes
+      .filter(
+        (note) =>
+          note.beatPos >= startBeat - 1e-6 && note.beatPos < endBeat - 1e-6,
+      )
+      .map((note) => ({
+        ...note,
+        beatPos: note.beatPos - startBeat,
+        rawBeatPos: note.rawBeatPos - startBeat,
+      })),
+    rests: quantized.rests
+      .filter(
+        (rest) =>
+          rest.beatPos >= startBeat - 1e-6 && rest.beatPos < endBeat - 1e-6,
+      )
+      .map((rest) => ({ ...rest, beatPos: rest.beatPos - startBeat })),
+    origin: quantized.origin + startBeat * quantized.beatSec,
+    barNumberOffset,
+    firstDownbeatBeat,
+    endBeat: endBeat - startBeat,
+    showTimeSignature: options.isFirst,
+    // A retake take (bar numbers offset from 1) does not repeat
+    // the tempo mark: it was shown on the first take, and over
+    // the returned-to bar it collides with the first bar's
+    // number pill and the high notes there.
+    showTempoMark: options.isFirst && quantized.barNumberOffset === 0,
+    isFirstSystem: options.isFirst,
+    isFinalSystem: options.isLast,
+  };
 }

@@ -4,7 +4,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type ReactNode,
 } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -813,8 +812,8 @@ export function App() {
                   ? `拍子記号と小節線は ${meterLabelOf(result.features.meter)} 拍子の推定。違っていたら下で直せるよ。`
                   : `拍子の手がかりは弱かったので、よくある ${meterLabelOf(result.features.meter)} として区切って書いた目安だよ。違っていたら下で直せるよ。`
               : "拍子を読み取れなかったので、小節線は書いていないよ。下で拍子を教えてもらえれば、その拍子で書き直すよ。"
-          }${quantized.beatsPerBar != null ? "小節番号は譜表の上に書いてあるよ（最初の完全な小節が第1小節で、弱起には番号を付けていないよ）。" : ""}${result.features.retakes.length > 0 ? "弾き直しの区切りごとに大譜表を分けて、戻った先の小節番号で書いてあるよ。" : ""}音がない側の譜表にも休符を書いてあるよ。薄い色の線は検出した音の高さそのままだよ。横にスクロールして全体を辿れるよ。`
-        : "テンポを推定できなかったので、音符の重ね表示はしていないよ。横にスクロールして全体を辿れるよ。"
+          }${quantized.beatsPerBar != null ? "小節番号は譜表の上に書いてあるよ（最初の完全な小節が第1小節で、弱起には番号を付けていないよ）。" : ""}${result.features.retakes.length > 0 ? "弾き直しの区切りごとに大譜表を分けて、戻った先の小節番号で書いてあるよ。" : ""}音がない側の譜表にも休符を書いてあるよ。薄い色の線は検出した音の高さそのままだよ。楽譜は横にスクロールして辿れるよ。小節番号は大きく書いてあるよ。`
+        : "テンポを推定できなかったので、音符の重ね表示はしていないよ。"
       : null;
 
   // The player teaches us the meter: re-notate this result under
@@ -1640,7 +1639,7 @@ export function App() {
                     {orphanRecordings.map((recording) => (
                       <li
                         key={recording.id}
-                        className="rounded-3xl bg-[var(--surface)] px-5 py-4 xl:mx-auto xl:w-full xl:max-w-md xl:has-[[data-score-segments]]:max-w-none"
+                        className="rounded-3xl bg-[var(--surface)] px-3 py-3 sm:px-4 xl:mx-auto xl:w-full xl:max-w-md xl:has-[[data-score-segments]]:max-w-none"
                       >
                         <p className="text-sm">
                           {new Date(recording.createdAt).toLocaleString("ja-JP", {
@@ -1982,20 +1981,13 @@ function ScoreSegments({
 }) {
   const segments = useMemo(() => splitScoreSegments(features), [features]);
   return (
-    // On a wide screen the takes sit side by side (up to three
-    // across) instead of stacking into one tall column: a
-    // landscape viewport should show the retakes together, not
-    // as a vertical strip. The records list widens to match
-    // while a score like this is open (see data-score-segments).
-    <div
-      data-score-segments
-      className="flex w-full flex-col items-center xl:grid xl:items-start xl:gap-x-5 xl:[grid-template-columns:repeat(var(--segment-cols),minmax(0,1fr))]"
-      style={
-        {
-          "--segment-cols": Math.min(Math.max(segments.length, 1), 3),
-        } as CSSProperties
-      }
-    >
+    // Takes stack full-width, each one grand staff scrolling
+    // sideways (user correction, 2026-12-13: no wrapping into
+    // systems). The same bars appear under the same numbers
+    // in each take and can be read against each other. The
+    // records list widens to match while a score like this is
+    // open (see data-score-segments).
+    <div data-score-segments className="flex w-full flex-col items-center">
       {segments.map((segment, index) => {
         const startSec = segment.retake?.atSec ?? -Infinity;
         const endSec = segments[index + 1]?.retake?.atSec ?? Infinity;
@@ -2026,7 +2018,10 @@ function ScoreSegments({
         return (
           <div key={index} className="flex w-full flex-col items-center">
             {segments.length > 1 && (
-              <p className="mt-3 w-full max-w-2xl px-1 text-sm font-medium xl:max-w-none">
+              // The heading's bar number matches the large
+              // pill number printed at the first system below
+              // it, so the place can be found at a glance.
+              <p className="mt-4 w-full px-1 text-base font-semibold">
                 {segment.retake
                   ? `${index + 1}つ目の捉え直し：第${segment.returnedToBarNumber ?? segment.firstBarNumber}小節あたりへ戻って弾き直し（重なり約${overlapBars}小節${segment.retake.connected ? "、重なった部分を越えてつながった" : ""}）`
                   : `1つ目の捉え直し：第${segment.firstBarNumber}小節から`}
@@ -2323,7 +2318,7 @@ function RecordingControls({
                     analysisQuantized.beatsPerBar != null
                       ? `小節番号は譜表の上に書いてあるよ（最初の完全な小節が第1小節で、弱起には番号を付けていないよ）。`
                       : ""
-                  }${analysis.features.retakes.length > 0 ? "弾き直しの区切りごとに大譜表を分けてあるよ。" : ""}横にスクロールして全体を辿れるよ。`
+                  }${analysis.features.retakes.length > 0 ? "弾き直しの区切りごとに大譜表を分けてあるよ。" : ""}楽譜は横にスクロールして辿れるよ。小節番号は大きく書いてあるよ。`
                 : "テンポを推定できなかったので、音符の重ね表示はしていないよ。"
             }
           />
@@ -2449,7 +2444,7 @@ function SessionCard({
   });
 
   return (
-    <li className="rounded-3xl bg-[var(--surface)] px-5 py-4 xl:mx-auto xl:w-full xl:max-w-md xl:has-[[data-score-segments]]:max-w-none">
+    <li className="rounded-3xl bg-[var(--surface)] px-3 py-3 sm:px-4 xl:mx-auto xl:w-full xl:max-w-md xl:has-[[data-score-segments]]:max-w-none">
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm">
         <span className="font-medium">{dateLabel}</span>
         <span className="text-[var(--dim)]">{MODE_LABEL[session.mode]}</span>

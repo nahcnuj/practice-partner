@@ -34,7 +34,14 @@
 // and flags — and their findings are fixed and re-reviewed before
 // the change ships. See AGENTS.md.
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type { LiveState } from "./audio";
 import type {
 NotationNote,
@@ -74,19 +81,56 @@ import { barNumberAtBeat } from "../../server/src/measures";
 // line or space, and a sharp's inner gap wraps the notehead.
 
 const BAR_WINDOW_SEC = 20;
-// Feedback lays the span out wider than the practice time scale
-// (about 8.5 seconds per viewport width) so noteheads, accidentals,
-// and beams have room like a score; longer performances scroll.
+// Feedback without a written score lays the raw span out wider
+// than the practice time scale (about 8.5 seconds per viewport
+// width); a written score scrolls sideways instead (below).
 const FEEDBACK_WINDOW_SEC = 8.5;
 // Center-to-center pitch of staggered accidental columns in a chord,
-// in staff spaces: tight and uniform, so the leftmost sign of a
-// chord does not drift away from the chord it belongs to, but wide
-// enough that two sharps in neighbouring columns keep a visible
-// horizontal step between them instead of touching. The rightmost
-// column keeps a constant clearance from the notehead (see the
-// accidental drawing); every layout reserve for extra columns uses
-// this same pitch.
-const ACCIDENTAL_COLUMN_SPACES = 1.15;
+// in staff spaces: uniform, so the leftmost sign of a chord does not
+// drift away from the chord it belongs to, but wide enough that two
+// sharps in neighbouring columns keep a clear horizontal step
+// between them instead of touching (pianist review, 2026-12-13:
+// in dense chords the staggered signs still merged into one mass
+// at 1.15). The rightmost column keeps a constant clearance from
+// the notehead (see the accidental drawing); every layout reserve
+// for extra columns uses this same pitch.
+const ACCIDENTAL_COLUMN_SPACES = 1.55;
+// Clear air between a chord's leftmost head (or its stem) and the
+// right edge of the closest accidental column, in staff spaces.
+// The sign gets a dedicated horizontal position of its own, left
+// of the whole chord — never tucked into the chord's heads
+// (pianist review, 2026-12-13, session 14 bars 8-10: signs bit
+// into the chord they belonged to). Layout reserves use this
+// same value, so the room the drawing takes is the room the
+// spacing granted.
+const ACCIDENTAL_CLEARANCE_SPACES = 0.52;
+// Horizontal offset of a second-displaced head from its column
+// center, in staff spaces (headRx + rx = 1.1 spaces at the
+// drawing's 1.35 factor, so the two heads of a second keep real
+// air across the stem). Layout reserves use this same value, so
+// a displaced head and its sign never borrow room that was not
+// reserved for them.
+const SECOND_DISPLACEMENT_SPACES = 1.48;
+// Guaranteed minimum ratio between a layout unit and a staff
+// space: pxPerUnit is at least this many staff spaces (see the
+// component), so a spacing figured in staff spaces and divided
+// by this holds at every size. Reserves were once figured at
+// 1.85 while the drawing only guaranteed 1.6, which quietly
+// under-reserved every accidental by an eighth — in dense bars
+// the signs landed on the previous chord.
+const SPACES_PER_UNIT = 1.6;
+// Half the black notehead's width, in staff spaces.
+const HEAD_HALF_SPACES = 0.55;
+// Fixed top lane for bar numbers and the tempo mark, in px from
+// the canvas top. The lane sits above every notehead, tie,
+// accidental and stem-up beam: stepRange extends the displayed
+// span far enough above the highest note that its ink (a tall
+// accidental reaches ~1.3 spaces above its head center, a tie
+// ~1.1) stays below the lane, instead of the numbers being
+// placed relative to the treble top line, where a high passage
+// (session 14, bars 8-10) ran straight through them.
+const TOP_LANE_CENTER_Y = 19;
+const TOP_LANE_BOTTOM_Y = 36;
 
 // Diatonic steps: step = octave * 7 + letter (C=0 ... B=6).
 // Bass lines G2 B2 D3 F3 A3 = 18 20 22 24 26; middle C = 28;
@@ -147,6 +191,227 @@ function mixColor(a: [number, number, number], b: [number, number, number], t: n
   return `rgb(${r}, ${g}, ${bl})`;
 }
 
+// Final stem direction (and beamed-ness) of every chord column,
+// keyed `staff@beatPos`, by the same rules the drawing uses: a
+// column follows its note farthest from the staff's middle line
+// (tie: stem down), and a beamed group — consecutive
+// eighth-or-shorter columns inside one beat of one bar — follows
+// its farthest note as one, flipping columns whose own direction
+// disagreed. The layout needs the FINAL direction, because a
+// second-displaced head sits on the far side of the stem: reserve
+// room on the side the head will really occupy, not the side the
+// column first chose (pianist review, 2026-12-13).
+function columnStemDirections(
+  quantized: QuantizedOverlay,
+  spelled: ReadonlyMap<number, SpelledNote>,
+): Map<string, { stemDown: boolean; beamed: boolean }> {
+  const middle = (staff: StaffKind) => (staff === "treble" ? 34 : 22);
+  interface Column {
+    staff: StaffKind;
+    beatPos: number;
+    durBeats: number;
+    steps: number[];
+    stemDown: boolean;
+    beamed: boolean;
+  }
+  const columns: Column[] = [];
+  quantized.notes.forEach((note, index) => {
+    const step = spelled.get(index)?.step ?? Math.round(diatonicStep(note.midi));
+    const existing = columns.find(
+      (column) =>
+        column.staff === note.staff && Math.abs(column.beatPos - note.beatPos) <= 1e-6,
+    );
+    if (existing) {
+      existing.steps.push(step);
+      existing.durBeats = Math.min(existing.durBeats, note.durBeats);
+    } else {
+      columns.push({
+        staff: note.staff,
+        beatPos: note.beatPos,
+        durBeats: note.durBeats,
+        steps: [step],
+        stemDown: false,
+        beamed: false,
+      });
+    }
+  });
+  const directionOf = (staff: StaffKind, steps: number[]): boolean => {
+    const farthest = steps.reduce((best, step) =>
+      Math.abs(step - middle(staff)) > Math.abs(best - middle(staff)) ||
+      (Math.abs(step - middle(staff)) === Math.abs(best - middle(staff)) && step > best)
+        ? step
+        : best,
+    );
+    return farthest >= middle(staff);
+  };
+  for (const column of columns) {
+    column.stemDown = directionOf(column.staff, column.steps);
+  }
+  const barIndexOf = (beatPos: number) =>
+    Math.floor((beatPos - quantized.firstDownbeatBeat) / quantized.layoutBeatsPerBar);
+  for (const staff of ["treble", "bass"] as const) {
+    const voice = columns
+      .filter((column) => column.staff === staff)
+      .sort((a, b) => a.beatPos - b.beatPos);
+    let group: Column[] = [];
+    const flush = () => {
+      if (group.length >= 2) {
+        const stemDown = directionOf(
+          staff,
+          group.flatMap((column) => column.steps),
+        );
+        for (const column of group) {
+          column.stemDown = stemDown;
+          column.beamed = true;
+        }
+      }
+      group = [];
+    };
+    for (const column of voice) {
+      const prev = group[group.length - 1];
+      const joins =
+        column.durBeats <= 0.75 &&
+        prev != null &&
+        Math.abs(prev.beatPos + prev.durBeats - column.beatPos) < 1e-6 &&
+        Math.floor(prev.beatPos + 1e-6) === Math.floor(column.beatPos + 1e-6) &&
+        barIndexOf(prev.beatPos) === barIndexOf(column.beatPos);
+      if (column.durBeats > 0.75) flush();
+      else if (joins) group.push(column);
+      else {
+        flush();
+        group = [column];
+      }
+    }
+    flush();
+  }
+  return new Map(
+    columns.map((column) => [
+      `${column.staff}@${column.beatPos}`,
+      { stemDown: column.stemDown, beamed: column.beamed },
+    ]),
+  );
+}
+
+// How far one chord column's ink reaches left and right of its
+// column center, in staff spaces: heads (displaced across the
+// stem where a second forces it), ledger lines past the heads,
+// an augmentation dot, a flag, and — on the left — the dedicated
+// accidental columns, placed clear of the chord's leftmost head
+// near each sign. Spacing between columns is then figured from
+// these extents plus clear air, so no head, sign, stem, beam or
+// ledger line of one column can land on the next column's ink
+// however dense the bar (pianist review, 2026-12-13, session 14
+// bars 8-10: heads, stems, beams, ties and signs merged until
+// individual pitches and voices could not be told apart).
+interface ColumnGeometry {
+  leftSpaces: number;
+  rightSpaces: number;
+  // Left extent of the accidental columns alone (0 when the
+  // chord carries no sign): what a barline or the time signature
+  // must clear.
+  signLeftSpaces: number;
+  signColumns: number;
+}
+function noteColumnGeometry(
+  notes: { step: number; kind: AccidentalKind | null; durBeats: number }[],
+  staff: StaffKind,
+  stemDown: boolean,
+  beamed: boolean,
+): ColumnGeometry {
+  const byStep = [...notes].sort((a, b) => a.step - b.step);
+  // Seconds displace one head across the stem, by the drawing's
+  // rule (stem up: the upper head right; stem down: the lower
+  // head left; a cluster moves only its middle head).
+  const displaced = new Set<number>();
+  for (let i = 1; i < byStep.length; i++) {
+    const lower = byStep[i - 1];
+    const upper = byStep[i];
+    if (!lower || !upper || upper.step - lower.step !== 1) continue;
+    const candidate = stemDown ? lower.step : upper.step;
+    if (![...displaced].some((step) => Math.abs(step - candidate) <= 1)) {
+      displaced.add(candidate);
+    }
+  }
+  const headHalf = (durBeats: number) =>
+    durBeats >= 4 ? 0.85 : durBeats >= 2 ? 0.58 : HEAD_HALF_SPACES;
+  let left = 0;
+  let right = 0;
+  for (const note of byStep) {
+    const offset = displaced.has(note.step)
+      ? stemDown
+        ? -SECOND_DISPLACEMENT_SPACES
+        : SECOND_DISPLACEMENT_SPACES
+      : 0;
+    const half = headHalf(note.durBeats);
+    const ledger = ledgerStepsFor(note.step, staff).length > 0 ? 0.32 : 0;
+    left = Math.max(left, -(offset - half - ledger));
+    right = Math.max(right, offset + half + ledger);
+    const dotted =
+      note.durBeats === 0.75 || note.durBeats === 1.5 || note.durBeats === 3;
+    if (dotted) right = Math.max(right, offset + half + 0.62);
+    // A lone flagged eighth/sixteenth, stem up: the flag hangs
+    // right of the stem, past the head's right edge.
+    if (!beamed && !stemDown && note.durBeats <= 0.75) {
+      right = Math.max(right, half + 0.72);
+    }
+  }
+  // Accidental columns, staggered in engraved order (top sign
+  // closest, then bottom, then next from the top; each sign the
+  // closest column clear of signs within six steps).
+  const signed = byStep.filter((note) => note.kind).sort((a, b) => b.step - a.step);
+  let signLeft = 0;
+  let signColumns = 0;
+  if (signed.length > 0) {
+    const order: typeof signed = [];
+    let top = 0;
+    let bottom = signed.length - 1;
+    while (top <= bottom) {
+      const topNote = signed[top];
+      if (topNote) order.push(topNote);
+      top += 1;
+      if (top <= bottom) {
+        const bottomNote = signed[bottom];
+        if (bottomNote) order.push(bottomNote);
+        bottom -= 1;
+      }
+    }
+    const placedSigns: { step: number; column: number }[] = [];
+    for (const note of order) {
+      let column = 0;
+      while (
+        placedSigns.some(
+          (sign) => sign.column === column && Math.abs(sign.step - note.step) <= 6,
+        )
+      ) {
+        column += 1;
+      }
+      placedSigns.push({ step: note.step, column });
+      signColumns = Math.max(signColumns, column + 1);
+      const signWidth =
+        note.kind === "sharp" ? 0.9 : note.kind === "flat" ? 0.67 : 0.61;
+      // The sign stands left of the chord's leftmost head near
+      // its own height — a displaced head within five steps is
+      // part of the chord the sign must clear, not ink it may
+      // overlap. A displaced head far above or below the sign
+      // does not push it away from its note.
+      const displacedNear =
+        stemDown &&
+        [...displaced].some((step) => Math.abs(step - note.step) <= 5);
+      const base = displacedNear ? SECOND_DISPLACEMENT_SPACES : 0;
+      signLeft = Math.max(
+        signLeft,
+        base +
+          HEAD_HALF_SPACES +
+          ACCIDENTAL_CLEARANCE_SPACES +
+          signWidth +
+          column * ACCIDENTAL_COLUMN_SPACES,
+      );
+    }
+    left = Math.max(left, signLeft);
+  }
+  return { leftSpaces: left, rightSpaces: right, signLeftSpaces: signLeft, signColumns };
+}
+
 // Engraving spacing on ONE beat grid shared by both staves, with a
 // constant beat width inside each bar: every beat start in a bar is
 // the same distance from the next, so events sharing a beat line
@@ -167,7 +432,7 @@ function mixColor(a: [number, number, number], b: [number, number, number], t: n
 // previous barline, so neither bar's beat positions move; that
 // trailing padding also keeps the last event of a bar clear of
 // its barline.
-function scoreLayout(
+export function scoreLayout(
   quantized: QuantizedOverlay,
   // Minimum center-to-center distance from the previous notehead
   // to each accidental-bearing notehead, keyed by that note's beat
@@ -226,9 +491,13 @@ function scoreLayout(
     durBeats: number;
     kind: "note" | "rest";
     wholeBar: boolean;
-    // Spelled diatonic step for notes, so a chord containing a
-    // second can reserve room for its displaced notehead.
+    // Spelled diatonic step and accidental for notes, so a chord
+    // column's ink extents (displaced heads, ledger lines, sign
+    // columns) can reserve the room they really occupy.
     step: number | null;
+    accidentalKind: AccidentalKind | null;
+    tieToNext: boolean;
+    tieFromPrev: boolean;
   }
   const spelledForLayout = spellNotes(quantized);
   const events: LayoutEvent[] = [
@@ -239,6 +508,9 @@ function scoreLayout(
       kind: "note" as const,
       wholeBar: false,
       step: spelledForLayout.get(index)?.step ?? null,
+      accidentalKind: spelledForLayout.get(index)?.kind ?? null,
+      tieToNext: note.tieToNext,
+      tieFromPrev: note.tieFromPrev,
     })),
     ...quantized.rests.map((rest) => ({
       staff: rest.staff,
@@ -247,8 +519,61 @@ function scoreLayout(
       kind: "rest" as const,
       wholeBar: rest.wholeBar,
       step: null,
+      accidentalKind: null,
+      tieToNext: false,
+      tieFromPrev: false,
     })),
   ];
+  // Ink extents of the merged column at each beat (both staves:
+  // one vertical line on the shared grid), in staff spaces.
+  // Segment spacing below is at least the previous column's
+  // right extent plus clear air plus this column's left extent,
+  // so dense chords, signs and ledger lines never merge with
+  // their neighbours (see noteColumnGeometry).
+  const stemDirections = columnStemDirections(quantized, spelledForLayout);
+  const columnExtents = new Map<number, { left: number; right: number }>();
+  {
+    const byBeat = new Map<number, LayoutEvent[]>();
+    for (const event of events) {
+      const list = byBeat.get(event.beatPos);
+      if (list) list.push(event);
+      else byBeat.set(event.beatPos, [event]);
+    }
+    for (const [beatPos, columnEvents] of byBeat) {
+      let left = 0;
+      let right = 0;
+      for (const staff of ["treble", "bass"] as const) {
+        const staffEvents = columnEvents.filter((event) => event.staff === staff);
+        const notes = staffEvents
+          .filter((event) => event.kind === "note" && event.step != null)
+          .map((event) => ({
+            step: event.step as number,
+            kind: event.accidentalKind,
+            durBeats: event.durBeats,
+          }));
+        if (notes.length > 0) {
+          const direction = stemDirections.get(`${staff}@${beatPos}`);
+          const geometry = noteColumnGeometry(
+            notes,
+            staff,
+            direction?.stemDown ?? false,
+            direction?.beamed ?? false,
+          );
+          left = Math.max(left, geometry.leftSpaces);
+          right = Math.max(right, geometry.rightSpaces);
+        }
+        for (const rest of staffEvents.filter((event) => event.kind === "rest")) {
+          const half =
+            rest.durBeats >= 2 ? 0.55 : rest.durBeats >= 1 ? 0.48 : 0.38;
+          left = Math.max(left, half);
+          const dottedRest =
+            rest.durBeats === 0.75 || rest.durBeats === 1.5 || rest.durBeats === 3;
+          right = Math.max(right, half + (dottedRest ? 0.62 : 0));
+        }
+      }
+      columnExtents.set(beatPos, { left, right });
+    }
+  }
   const isDotted = (event: LayoutEvent) =>
     event.durBeats === 0.75 || event.durBeats === 1.5 || event.durBeats === 3;
   // Which notes actually carry a sign, per staff: accidentalNeeds
@@ -270,9 +595,15 @@ function scoreLayout(
   // its head.
   const baseSpacing = (gap: number, prev: LayoutEvent | null): number => {
     if (prev && (prev.wholeBar || prev.durBeats >= 4)) return prev.wholeBar ? 0.34 : 0.42;
-    if (gap <= 0.25 + 1e-6) return 0.48;
-    if (gap <= 0.5 + 1e-6) return 0.6;
-    if (gap < 1 - 1e-6) return 0.72;
+    // Subdivision spacing figured against the notehead itself
+    // (about 1.1 staff spaces wide; one unit is roughly 1.6
+    // spaces at the standard scale): a sixteenth column gets
+    // a head's width, an eighth a head plus clear air, so
+    // dense beamed chords no longer merge head-to-head
+    // (pianist review, 2026-12-13, session 14 bars 8-10).
+    if (gap <= 0.25 + 1e-6) return 0.72;
+    if (gap <= 0.5 + 1e-6) return 0.85;
+    if (gap < 1 - 1e-6) return 0.95;
     return prev && prev.durBeats >= 2 ? 0.58 : 0.78;
   };
   const spacingNeeded = (prev: LayoutEvent, next: LayoutEvent): number => {
@@ -285,7 +616,10 @@ function scoreLayout(
       event.kind === "rest" && event.durBeats >= 1 && event.durBeats < 2;
     if (quarterRest(prev) || quarterRest(next)) spacing += 0.1;
     else if (prev.kind === "rest" || next.kind === "rest") spacing -= 0.06;
-    if (isDotted(prev) && gap <= 0.75 + 1e-6) spacing = Math.max(spacing, 0.9);
+    if (isDotted(prev) && gap <= 0.75 + 1e-6) spacing = Math.max(spacing, 1.05);
+    // A tie arc between two heads needs span enough to read as
+    // an arc, not a pointed wedge squeezed between the heads.
+    if (prev.tieToNext || next.tieFromPrev) spacing = Math.max(spacing, 0.85);
     if (next.kind === "note" && accidentalAt.has(`${next.staff}@${next.beatPos}`)) {
       spacing = Math.max(spacing, accidentalNeeds.get(next.beatPos)?.units ?? 1.2);
     }
@@ -324,10 +658,16 @@ function scoreLayout(
   // the slice's required width is the sum of the minimum spacings
   // between successive columns — what the beat actually holds.
   // The widest slice, floored so a bar of long notes or rests
-  // still reads as a bar and capped so a pathological beat (a
-  // run of accidentals on sixteenths) crowds its signs instead
-  // of stretching the whole bar, becomes every beat's width.
-  const MAX_BEAT_WIDTH = 2;
+  // still reads as a bar, becomes every beat's width. The cap is
+  // now only a guard against a pathological detection (a beat of
+  // nothing but second-clusters with staggered signs): at the
+  // old 3.6 a dense beat was still squeezed until heads, signs,
+  // stems, beams and ties merged (pianist review, 2026-12-13,
+  // session 14 bars 8-10). The score scrolls sideways — one
+  // grand staff per take, as the player asked — so a dense bar
+  // simply takes the width its contents need instead of
+  // crowding them.
+  const MAX_BEAT_WIDTH = 16;
   const eventsAt = new Map<number, LayoutEvent[]>();
   for (const event of events) {
     const list = eventsAt.get(event.beatPos);
@@ -341,27 +681,6 @@ function scoreLayout(
     segmentMins: number[]; // minimum units between successive columns
     required: number; // sum of segmentMins
   }
-  // A chord containing a second displaces one head to the far side
-  // of its stem. Reserve a little room on that side so the displaced
-  // head does not crowd the neighbouring column.
-  const chordSecondSide = (columnEvents: LayoutEvent[]): "left" | "right" | null => {
-    for (const staff of ["treble", "bass"] as const) {
-      const steps = columnEvents
-        .filter((event) => event.staff === staff && event.step != null)
-        .map((event) => event.step as number)
-        .sort((a, b) => a - b);
-      if (!steps.some((step, i) => i > 0 && step - (steps[i - 1] ?? step) === 1)) continue;
-      const middle = staff === "treble" ? 34 : 22;
-      const farthest = steps.reduce((best, step) =>
-        Math.abs(step - middle) > Math.abs(best - middle) ||
-        (Math.abs(step - middle) === Math.abs(best - middle) && step > best)
-          ? step
-          : best,
-      );
-      return farthest >= middle ? "left" : "right";
-    }
-    return null;
-  };
   const slicesOf = (bar: Bar): BeatSlice[] => {
     const slices: BeatSlice[] = [];
     for (let start = bar.start; start < bar.end - 1e-6; start += 1) {
@@ -424,12 +743,30 @@ function scoreLayout(
         ) {
           spacing += 0.12;
         }
-        if (chordSecondSide(prevEvents) === "right") spacing += 0.16;
-        if (chordSecondSide(nextEvents) === "left") spacing += 0.12;
+        // A dense chord (four or more heads in one staff) needs
+        // air on both sides: its displaced heads and staggered
+        // signs reach sideways, and at ordinary spacing they
+        // merged with the neighbouring column (pianist review,
+        // 2026-12-13).
+        // Air grows with chord size: every head past the second
+        // in either staff adds room on that side, so the denser
+        // the chord, the wider its bar (pianist review,
+        // 2026-12-13: in bars 8-10 of session 14 four- and
+        // five-head chords at ordinary spacing could not be
+        // told apart from their neighbours).
+        const denseExtra = (columnEvents: LayoutEvent[]) =>
+          (["treble", "bass"] as const).reduce((sum, staff) => {
+            const heads = columnEvents.filter(
+              (event) => event.staff === staff && event.kind === "note",
+            ).length;
+            return sum + Math.max(0, heads - 2) * 0.09;
+          }, 0);
+        spacing += denseExtra(prevEvents) + denseExtra(nextEvents);
         for (const prev of prevEvents) {
           if (isDotted(prev) && to - from <= 0.75 + 1e-6) {
-            spacing = Math.max(spacing, 0.9);
+            spacing = Math.max(spacing, 1.05);
           }
+          if (prev.tieToNext) spacing = Math.max(spacing, 0.85);
           for (const next of nextEvents) {
             if (next.staff === prev.staff) {
               spacing = Math.max(spacing, spacingNeeded(prev, next));
@@ -444,7 +781,28 @@ function scoreLayout(
               event.kind === "note" && accidentalAt.has(`${event.staff}@${event.beatPos}`),
           )
         ) {
-          spacing = Math.max(spacing, 0.72);
+          spacing = Math.max(
+            spacing,
+            accidentalNeeds.get(to)?.units ?? 0.95,
+          );
+        }
+        // Ink extents: the segment must hold the previous
+        // column's rightward ink, clear air, and the next
+        // column's leftward ink — displaced heads, ledger
+        // lines, dots, flags and the dedicated accidental
+        // columns included (noteColumnGeometry). This is the
+        // floor that keeps dense columns from merging however
+        // the other spacing rules above figured it; plain
+        // columns keep their compact spacing (a head, a hair
+        // of air, a head), while any column whose ink reaches
+        // past a plain head gets a full breath of air.
+        const prevExtent = columnExtents.get(from);
+        const nextExtent = columnExtents.get(to);
+        if (prevExtent || nextExtent) {
+          const right = prevExtent?.right ?? 0;
+          const left = nextExtent?.left ?? 0;
+          const air = Math.max(right, left) > 0.8 ? 0.42 : 0.18;
+          spacing = Math.max(spacing, (right + air + left) / SPACES_PER_UNIT);
         }
         segmentMins.push(
           Math.max(prevEvents.some((event) => event.wholeBar) ? 0.3 : 0.42, spacing),
@@ -535,32 +893,31 @@ function scoreLayout(
     const nextOpensWithAccidental =
       bar.end < quantized.endBeat - 1e-6 && accidentalNeeds.has(bar.end);
     // The barline sits left of every staggered sign column, so
-    // its inset grows with the column count (2.2 spaces for one
-    // column, one column width more for each extra).
+    // its inset grows with the column count (the sign columns'
+    // full left extent plus air, one column width more for each
+    // extra column).
     const barlineInsetUnits = nextOpensWithAccidental
-      ? (accidentalNeeds.get(bar.end)?.insetSpaces ?? 2.2) / 1.85
+      ? (accidentalNeeds.get(bar.end)?.insetSpaces ?? 2.35) / SPACES_PER_UNIT
       : 0.46;
     let trail = 0;
-    for (const event of events) {
-      if (event.wholeBar || event.durBeats >= 4) continue;
-      if (barIndexOf(event.beatPos) !== bar.index) continue;
-      // Rightward extent of the glyph from its center, in units:
-      // a notehead's half width, a dotted value's dot, a rest
-      // sign's half width.
-      const halfExtent =
-        event.kind === "note"
-          ? isDotted(event)
-            ? 0.62
-            : 0.3
-          : isDotted(event)
-            ? 0.45
-            : event.durBeats >= 2
-              ? 0.3
-              : 0.24;
-      const unitsToEnd = offsetInBar(bar, bar.end) - offsetInBar(bar, event.beatPos);
+    for (const [beatPos, extent] of columnExtents) {
+      if (barIndexOf(beatPos) !== bar.index) continue;
+      if (
+        events.some(
+          (event) =>
+            Math.abs(event.beatPos - beatPos) <= 1e-6 &&
+            (event.wholeBar || event.durBeats >= 4),
+        )
+      ) {
+        continue;
+      }
+      // The column's full rightward ink (displaced head, dot,
+      // flag, ledger line) must clear the barline with air.
+      const rightUnits = extent.right / SPACES_PER_UNIT;
+      const unitsToEnd = offsetInBar(bar, bar.end) - offsetInBar(bar, beatPos);
       trail = Math.max(
         trail,
-        halfExtent + 0.12 + barlineInsetUnits - unitsToEnd,
+        rightUnits + 0.12 + barlineInsetUnits - unitsToEnd,
       );
     }
     for (const need of crossBarNeeds) {
@@ -761,149 +1118,94 @@ function glyphPath(glyph: MusicGlyph): Path2D {
   return path;
 }
 
-// Minimum center-to-center distance from the previous notehead
-// to each accidental-bearing notehead, in layout units (one unit
-// is at least 31px at the standard score scale; at the tallest
-// feedback size a staff space is about 17px, so one unit is at
-// least ≈ 1.85 staff spaces — the conversion these minima are
-// figured with, so they hold at every size). The
-// distance must hold, in staff spaces: the previous head's half
-// width (0.55; or 1.14 when that note is dotted — head, dot
-// beside it, and the dot's own half width), a clear gap, the
-// sign itself (sharp 0.9 wide, flat 0.67, natural 0.61), its
-// clearance from the head (0.28, more beside a stem-down stem),
-// and half this head. A sign opening a bar must additionally
-// hold the barline, which sits 2.2 spaces before the notehead
-// with clear air on both sides, so its minimum is larger —
-// without that, the sign sits on the barline, and a dotted note
-// before the barline crowds it from the other side.
-function accidentalNeeds(
+// Minimum center-to-center distance from the previous column to
+// each accidental-bearing column, in layout units, figured from
+// the columns' real ink extents (noteColumnGeometry): the
+// previous column's rightward ink, clear air, and this column's
+// dedicated accidental columns — staggered signs standing left
+// of the chord's leftmost head near them, never biting into the
+// chord. One unit is at least SPACES_PER_UNIT staff spaces at
+// every size, so the reserve holds as drawn. A sign opening a
+// bar must additionally hold the barline, which sits left of
+// every sign column with clear air on both sides, so its
+// minimum is larger — without that, the sign sits on the
+// barline, and a dotted note before the barline crowds it from
+// the other side. `insetSpaces` is that barline distance from
+// the notehead center, in staff spaces.
+export function accidentalNeeds(
   quantized: QuantizedOverlay,
 ): Map<number, { units: number; sinceBeat: number | null; columns: number; insetSpaces: number }> {
   const needs = new Map<number, { units: number; sinceBeat: number | null; columns: number; insetSpaces: number }>();
-  const SPACES_PER_UNIT = 1.85;
   const spelledAll = spellNotes(quantized);
-  // Signs in one chord stagger into columns to the left; reserve
-  // a column of room for each extra sign at the same beat.
-  const signsByChord = new Map<string, number[]>();
+  const stemDirections = columnStemDirections(quantized, spelledAll);
+  const geometryOf = (staff: StaffKind, beatPos: number): ColumnGeometry => {
+    const notes = quantized.notes
+      .map((note, index) => ({ note, spelled: spelledAll.get(index) }))
+      .filter(
+        ({ note }) =>
+          note.staff === staff && Math.abs(note.beatPos - beatPos) <= 1e-6,
+      )
+      .map(({ note, spelled }) => ({
+        step: spelled?.step ?? Math.round(diatonicStep(note.midi)),
+        kind: spelled?.kind ?? null,
+        durBeats: note.durBeats,
+      }));
+    const direction = stemDirections.get(`${staff}@${beatPos}`);
+    return noteColumnGeometry(
+      notes,
+      staff,
+      direction?.stemDown ?? false,
+      direction?.beamed ?? false,
+    );
+  };
+  // One entry per signed chord column, not per signed note: the
+  // geometry already holds every staggered sign column.
+  const signedColumns = new Set<string>();
   spelledAll.forEach((spelled, index) => {
     if (!spelled.kind) return;
     const note = quantized.notes[index];
     if (!note) return;
     const key = `${note.staff}@${note.beatPos}`;
-    const steps = signsByChord.get(key);
-    if (steps) steps.push(spelled.step);
-    else signsByChord.set(key, [spelled.step]);
-  });
-  // Actual staggered column count per chord, by the same rule
-  // the drawing uses (top, bottom, next from top; a sign takes
-  // the closest column clear of signs within six steps), so a
-  // barline inset or opening reserve matches the columns that
-  // will really be drawn, not the raw sign count.
-  const columnCounts = new Map<string, number>();
-  for (const [key, steps] of signsByChord) {
-    const signed = [...steps].sort((a, b) => b - a);
-    const order: number[] = [];
-    let top = 0;
-    let bottom = signed.length - 1;
-    while (top <= bottom) {
-      const topStep = signed[top];
-      if (topStep != null) order.push(topStep);
-      top += 1;
-      if (top <= bottom) {
-        const bottomStep = signed[bottom];
-        if (bottomStep != null) order.push(bottomStep);
-        bottom -= 1;
-      }
-    }
-    const placedSigns: { step: number; column: number }[] = [];
-    for (const step of order) {
-      let column = 0;
-      while (
-        placedSigns.some(
-          (sign) => sign.column === column && Math.abs(sign.step - step) <= 6,
-        )
-      ) {
-        column += 1;
-      }
-      placedSigns.push({ step, column });
-    }
-    columnCounts.set(
-      key,
-      placedSigns.reduce((max, sign) => Math.max(max, sign.column + 1), 1),
-    );
-  }
-  // A stem-down chord containing a second displaces the lower
-  // head to the left of the stem (see the drawing), and that
-  // head's sign is placed from the displaced head — so the
-  // whole sign column sits one head-width further left than the
-  // column count alone suggests. Without reserving that shift,
-  // the leftmost sign of such a chord opening a bar lands on or
-  // before the barline, detached from its chord.
-  const displacedShift = (staff: StaffKind, beatPos: number): number => {
-    const steps = quantized.notes
-      .map((note, index) => ({ note, step: spelledAll.get(index)?.step }))
-      .filter(({ note }) => note.staff === staff && Math.abs(note.beatPos - beatPos) <= 1e-6)
-      .map(({ step }) => step)
-      .filter((step): step is number => step != null)
-      .sort((a, b) => a - b);
-    if (steps.length < 2) return 0;
-    const middle = staff === "treble" ? 34 : 22;
-    const farthest = steps.reduce((best, step) =>
-      Math.abs(step - middle) > Math.abs(best - middle) ||
-      (Math.abs(step - middle) === Math.abs(best - middle) && step >= middle)
-        ? step
-        : best,
-    );
-    if (farthest < middle) return 0; // stem up: displacement is rightward
-    const hasSecond = steps.some((step, i) => i > 0 && step - (steps[i - 1] ?? step) === 1);
-    return hasSecond ? 1.18 : 0;
-  };
-  spelledAll.forEach((spelled, index) => {
-    if (!spelled.kind) return;
-    const note = quantized.notes[index];
-    if (!note) return;
+    if (signedColumns.has(key)) return;
+    signedColumns.add(key);
     const beatPos = note.beatPos;
-    const signWidth = spelled.kind === "sharp" ? 0.9 : spelled.kind === "flat" ? 0.67 : 0.61;
-    // The previous note in the same staff, whose head (and dot)
-    // the sign must clear.
+    const geometry = geometryOf(note.staff, beatPos);
+    // The previous column in the same staff, whose ink (head,
+    // dot, displaced head, flag, ledger line) the sign must
+    // clear.
     let prev: NotationNote | null = null;
     for (const other of quantized.notes) {
       if (other.staff !== note.staff || other.beatPos >= beatPos - 1e-6) continue;
       if (!prev || other.beatPos > prev.beatPos) prev = other;
     }
-    const prevDotted =
-      prev != null &&
-      (prev.durBeats === 0.75 || prev.durBeats === 1.5 || prev.durBeats === 3) &&
-      Math.abs(prev.beatPos + prev.durBeats - beatPos) < 1e-6;
-    const prevExtent = prevDotted ? 1.14 : 0.55;
+    const prevRight = prev
+      ? geometryOf(prev.staff, prev.beatPos).rightSpaces
+      : HEAD_HALF_SPACES;
     const rel = (beatPos - quantized.firstDownbeatBeat) / quantized.layoutBeatsPerBar;
     const opensBar = beatPos > 1e-6 && Math.abs(rel - Math.round(rel)) < 1e-6;
-    const columns = columnCounts.get(`${note.staff}@${beatPos}`) ?? 1;
-    const shift = displacedShift(note.staff, beatPos);
-    const insetSpaces =
-      2.2 + Math.max(0, columns - 1) * ACCIDENTAL_COLUMN_SPACES + shift;
-    const spaces =
-      (opensBar
-        ? prevExtent + 0.35 + insetSpaces
-        : prevExtent + 0.32 + signWidth + 0.42 + 0.55 + shift) +
-      Math.max(0, columns - 1) * ACCIDENTAL_COLUMN_SPACES;
+    const insetSpaces = geometry.signLeftSpaces + 0.38;
+    const spaces = opensBar
+      ? prevRight + 0.35 + insetSpaces
+      : prevRight + 0.42 + geometry.signLeftSpaces;
     const units = spaces / SPACES_PER_UNIT;
     const existing = needs.get(beatPos);
     if (!existing || units > existing.units) {
       needs.set(beatPos, {
         units,
         sinceBeat: prev?.beatPos ?? null,
-        columns: Math.max(columns, existing?.columns ?? 0),
+        columns: Math.max(geometry.signColumns, existing?.columns ?? 0),
         insetSpaces: Math.max(insetSpaces, existing?.insetSpaces ?? 0),
       });
     } else {
-      if (columns > existing.columns) existing.columns = columns;
+      if (geometry.signColumns > existing.columns) {
+        existing.columns = geometry.signColumns;
+      }
       if (insetSpaces > existing.insetSpaces) existing.insetSpaces = insetSpaces;
     }
   });
   return needs;
 }
+
 
 export function GrandStaff({
   staffGapSteps = 0,
@@ -921,11 +1223,11 @@ export function GrandStaff({
   staffGapSteps?: number;
   live: LiveState | null;
   active: boolean;
-  // Feedback (振り返り) scrolls, so the staff keeps a readable height
-  // there instead of squeezing; on the practice screen it stays modest
-  // so the coaching words and the bar lead. In feedback the staff
-  // also scrolls sideways at the practice screen's time scale, so a
-  // long performance is traced by scrolling instead of compressed.
+  // Feedback (振り返り): one grand staff per take, scrolling
+  // sideways (user correction, 2026-12-13: 「一つ一つは横に
+  // スクロールするだけでいい」 — no wrapping into systems).
+  // On the practice screen the staff stays modest so the
+  // coaching words and the pitch bar lead.
   compact: boolean;
   quantized: QuantizedOverlay | null;
   caption: string | null;
@@ -934,9 +1236,13 @@ export function GrandStaff({
   children?: ReactNode;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const outerRef = useRef<HTMLDivElement | null>(null);
+  // Callback ref: the measured element changes when the practice
+  // flow becomes the feedback score (and vice versa), and the
+  // scale width must follow the new element.
+  const [outerEl, setOuterEl] = useState<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [viewportW, setViewportW] = useState(0);
+  const [viewportH, setViewportH] = useState(0);
   // True once Noto Music is confirmed to render the musical symbols
   // (not tofu); until then, and if it never does, the same glyphs
   // are filled from their embedded outlines.
@@ -973,16 +1279,52 @@ export function GrandStaff({
   // sixteenths is wider, a bar of long notes or rests narrower),
   // drawn at the standard scale where about two quarter-note-only
   // 4/4 bars fit a portrait phone's width past the clefs (see
-  // scorePxPerUnit in notation.ts). The width reserves room past
-  // the final barline so it is never clipped at the scroll end.
-  // Longer performances scroll sideways instead of squeezing, a
-  // short one is never stretched to fill the frame, and the score
-  // width never inherits the raw trace's time-proportional width.
-  const pxPerUnit = scorePxPerUnit(viewportW);
+  // scorePxPerUnit in notation.ts), scrolling sideways as one
+  // grand staff per take.
+  const basePxPerUnit = scorePxPerUnit(viewportW);
+  // Cropped vertical span from the take's notes (the trace
+  // follows them), always covering the full grand staff plus
+  // room for bar numbers above and the clefs below, so the
+  // notation gets the height instead of empty card.
+  const stepRange = useMemo(() => {
+    if (!compact || !quantized) return null;
+    let minStep = 18;
+    let maxStep = 38;
+    for (const note of quantized.notes) {
+      const step = Math.round(diatonicStep(note.midi));
+      minStep = Math.min(minStep, step);
+      maxStep = Math.max(maxStep, step);
+    }
+    return {
+      low: Math.max(STEP_LOW, Math.min(14.5, minStep - 2.5)),
+      // Headroom for the fixed top lane (bar numbers + tempo):
+      // 6.5 steps above the highest head keeps its accidental
+      // and tie ink below the lane at every staff size, and
+      // the 43.5 floor keeps the lane clear of the treble top
+      // line and stem-up beams even when nothing is high.
+      high: Math.max(43.5, maxStep + 6.5),
+    };
+  }, [compact, quantized]);
+  // Horizontal spacing is figured in staff spaces (a notehead
+  // is ~1.1 spaces wide), so the unit must keep its proportion
+  // to the staff space the height actually produces: on a tall
+  // card with a cropped pitch range the staff space grows, and
+  // at the width-only scale dense columns merged head-to-head
+  // (pianist review, 2026-12-13). One unit stays at least 1.6
+  // staff spaces; on a portrait phone that is the standard
+  // scale already, so two quarter-note bars still fit there.
+  const estimatedStaffSpace =
+    compact && quantized && stepRange && viewportH > 0
+      ? (2 * (viewportH - 20)) / (stepRange.high - stepRange.low)
+      : 0;
+  const pxPerUnit = Math.max(
+    basePxPerUnit,
+    estimatedStaffSpace * SPACES_PER_UNIT,
+  );
   const scoreW = quantized
     ? 178 +
       scoreLayout(quantized, accidentalNeeds(quantized)).totalUnits * pxPerUnit +
-      (accidentalNeeds(quantized).has(0) ? 30 : 0)
+      (accidentalNeeds(quantized).has(0) ? 64 : 0)
     : 0;
   const contentW =
     compact && viewportW > 0
@@ -998,13 +1340,16 @@ export function GrandStaff({
       : null;
 
   useEffect(() => {
-    const outer = outerRef.current;
-    if (!outer || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => setViewportW(outer.clientWidth));
-    observer.observe(outer);
-    setViewportW(outer.clientWidth);
+    if (!outerEl || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      setViewportW(outerEl.clientWidth);
+      setViewportH(outerEl.clientHeight);
+    });
+    observer.observe(outerEl);
+    setViewportW(outerEl.clientWidth);
+    setViewportH(outerEl.clientHeight);
     return () => observer.disconnect();
-  }, []);
+  }, [outerEl]);
 
   useEffect(() => {
     if (compact && scrollRef.current) scrollRef.current.scrollLeft = 0;
@@ -1017,6 +1362,7 @@ export function GrandStaff({
     dim: string;
     text: string;
     accent: string;
+    accentSoft: string;
     surface: string;
     low: [number, number, number];
     mid: [number, number, number];
@@ -1050,6 +1396,7 @@ export function GrandStaff({
         dim: read("--dim", "#888888"),
         text: read("--text", "#222222"),
         accent: read("--accent", "#e8a94e"),
+        accentSoft: read("--accent-soft", "#f3dfba"),
         surface: read("--surface", "#ffffff"),
         low: hexToRgb(read("--plum", "#6b5b7a")),
         mid: hexToRgb(read("--accent", "#e8a94e")),
@@ -1110,18 +1457,27 @@ export function GrandStaff({
     // its ledger line) on the lowest or highest covered note must
     // stay clear of the frame edge and its rounded corners. The
     // bottom gets extra room for the onset ticks below the plot.
-    const padTop = 12;
-    const padBottom = 20;
+    const padTop = compact ? 8 : 12;
+    const padBottom = compact ? 12 : 20;
     const gapSteps = Math.max(0, staffGapSteps);
+    // Feedback crops the vertical span to the take's actual range
+    // (plus room for bar numbers above and clefs below): the full
+    // octave-beyond-the-staff span left half the card empty under
+    // the bass staff, area the notation itself should have
+    // (pianist review, 2026-12-13). The practice flow keeps the
+    // full span, where any pitch may arrive next.
+    const stepLowDisplay = compact && stepRange ? stepRange.low : STEP_LOW;
+    const stepHighDisplay = compact && stepRange ? stepRange.high : STEP_HIGH;
     const stepPx =
-      (height - padTop - padBottom) / (STEP_HIGH - STEP_LOW + gapSteps);
+      (height - padTop - padBottom) /
+      (stepHighDisplay - stepLowDisplay + gapSteps);
     const staffSpace = stepPx * 2;
     const glyphScale = staffSpace / 250;
     // Brace + barline + clef (about 3.2 staff spaces wide) + a gap,
     // inset from the left edge so the brace is never shaved by the
     // rounded corner of the bar's container.
     const timeSigWidth =
-      compact && quantized?.beatsPerBar != null
+      compact && quantized?.beatsPerBar != null && quantized.showTimeSignature !== false
         ? staffSpace *
           (String(quantized.timeSigNumerator ?? quantized.beatsPerBar).length *
             1.05 +
@@ -1135,7 +1491,8 @@ export function GrandStaff({
     const gapShift = (step: number) =>
       (gapSteps / 2) * Math.max(-1, Math.min(1, step - 28));
     const yForStep = (step: number) =>
-      padTop + (STEP_HIGH + gapSteps / 2 - (step + gapShift(step))) * stepPx;
+      padTop +
+      (stepHighDisplay + gapSteps / 2 - (step + gapShift(step))) * stepPx;
     // Notes beyond the displayed octave-extended range rest inside
     // the frame instead of vanishing off the canvas or being shaved
     // by its edge: the clamp leaves room for the bar's thickness.
@@ -1190,20 +1547,22 @@ export function GrandStaff({
     // in the other starting on the same beat line up vertically.
     const spelled = quantized ? spellNotes(quantized) : new Map<number, SpelledNote>();
     const accNeeds = quantized ? accidentalNeeds(quantized) : new Map<number, { units: number; sinceBeat: number | null; columns: number; insetSpaces: number }>();
-    // A sign on the very first note needs its room before the
-    // notehead, clear of the time signature.
+    // A sign on the very first note needs its dedicated room
+    // before the notehead, clear of the time signature: the sign
+    // columns' full left extent (insetSpaces less the barline
+    // air) plus a breath, beyond the usual first-note inset.
     const scoreX0 =
       clefColumn +
       16 +
       (accNeeds.has(0)
-        ? staffSpace * (1.35 + Math.max(0, (accNeeds.get(0)?.insetSpaces ?? 2.2) - 2.2))
+        ? Math.max(
+            0,
+            staffSpace * ((accNeeds.get(0)?.insetSpaces ?? 2.35) - 0.03) - 16,
+          )
         : 0);
     const layout = quantized ? scoreLayout(quantized, accNeeds) : null;
     // pxPerUnit is the standard scale from the viewport width
-    // (about two quarter-note-only bars across a portrait phone);
-    // it does not depend on how long this score is, so a short
-    // score is never stretched to fill the frame and a long one
-    // scrolls at the same size.
+    // (about two quarter-note-only bars across a portrait phone).
     const unitPx = layout ? pxPerUnit : 0;
     const xForBeat = (beatPos: number) =>
       scoreX0 + (layout?.unitsAt(beatPos) ?? beatPos) * unitPx;
@@ -1290,7 +1649,11 @@ export function GrandStaff({
     // is repainted over the flowing bars below so notes pass
     // behind the clefs like a score.
     const staffLineEndX = quantized
-      ? xForBeat(quantized.endBeat) - barlineInset + 239.5 * glyphScale * 0.48
+      ? xForBeat(quantized.endBeat) -
+        barlineInset +
+        (quantized.isFinalSystem === false
+          ? 2
+          : 239.5 * glyphScale * 0.48)
       : width - 16;
     // The five lines of each staff run unbroken from the opening
     // barline to the final barline, dark enough to read as staff
@@ -1815,6 +2178,11 @@ export function GrandStaff({
         stemEndY: number;
         beamed: boolean;
         accidentalColumn: number;
+        // Leftmost head center of this note's chord near the
+        // sign's height: the sign stands left of the whole
+        // chord, in its own dedicated column, never biting into
+        // a displaced head. Set once stem directions are final.
+        accidentalBaseX: number;
         flagBearer: boolean;
       }
       // The stem rises from the notehead's right edge (falls from
@@ -1850,6 +2218,7 @@ export function GrandStaff({
           stemEndY: y,
           beamed: false,
           accidentalColumn: 0,
+          accidentalBaseX: x,
           flagBearer: true,
         };
       });
@@ -1884,26 +2253,27 @@ export function GrandStaff({
           });
         }
       }
-      for (const column of columns) {
-        const farthest = column.notes.reduce((best, p) => {
-          const dist = Math.abs(p.step - middleStep(column.staff));
-          const bestDist = Math.abs(best.step - middleStep(column.staff));
-          // The note farthest from the middle line decides; on a
-          // tie the stem goes down, as engraved. A single note is
-          // its own farthest note, so the middle-line rule above
-          // applies to it without exception.
-          return dist > bestDist || (dist === bestDist && p.stemDown && !best.stemDown)
-            ? p
-            : best;
-        });
-        const stemDown = farthest.stemDown;
+      // Apply one stem direction to a chord column: stem side,
+      // second-displaced heads, flag bearer. A beamed group may
+      // flip a column's direction after this first pass, so the
+      // beam assignment below calls this again — before, only
+      // stemX followed the flip and a displaced head stayed on
+      // the old side, colliding with the stem and its neighbour
+      // head in dense beamed chords (pianist review, 2026-12-13).
+      const applyStemDirection = (column: NoteColumn, stemDown: boolean) => {
         const byStep = [...column.notes].sort((a, b) => a.step - b.step);
         // Seconds: heads go on opposite sides of the stem. Stem
         // up, the upper head displaces right; stem down, the
         // lower head displaces left. In a cluster (C-D-E) only
         // the middle head moves, so no two displaced heads ever
         // sit a second apart on the same side. Every other head
-        // center stays exactly on its line or space.
+        // center stays exactly on its line or space. The offset
+        // clears the stem with real air — the two heads of a
+        // second keep a clear gap across the stem, and the
+        // layout reserves the displaced head's full reach on
+        // its side, so it cannot merge with the neighbouring
+        // column either (pianist review, 2026-12-13, session
+        // 14 bars 8-10).
         const displacedNotes = new Set<PlacedNote>();
         for (let i = 1; i < byStep.length; i++) {
           const lower = byStep[i - 1];
@@ -1919,12 +2289,26 @@ export function GrandStaff({
           p.stemDown = stemDown;
           p.stemX = stemXFor(p.x, stemDown, p.headRx);
           p.headX = displacedNotes.has(p)
-            ? p.x + (stemDown ? -1 : 1) * (p.headRx + rx) * 1.04
+            ? p.x + (stemDown ? -1 : 1) * (p.headRx + rx) * 1.35
             : p.x;
         }
         // One flag per column, on the head nearest the stem end.
         const bearer = stemDown ? byStep[0] : byStep[byStep.length - 1];
         for (const p of column.notes) p.flagBearer = p === bearer;
+      };
+      for (const column of columns) {
+        const farthest = column.notes.reduce((best, p) => {
+          const dist = Math.abs(p.step - middleStep(column.staff));
+          const bestDist = Math.abs(best.step - middleStep(column.staff));
+          // The note farthest from the middle line decides; on a
+          // tie the stem goes down, as engraved. A single note is
+          // its own farthest note, so the middle-line rule above
+          // applies to it without exception.
+          return dist > bestDist || (dist === bestDist && p.stemDown && !best.stemDown)
+            ? p
+            : best;
+        });
+        applyStemDirection(column, farthest.stemDown);
         // Accidental columns in engraved order: the top sign
         // closest to the chord, then the bottom sign, then the
         // next from the top, and so on. Each sign takes the
@@ -2123,9 +2507,11 @@ export function GrandStaff({
             (stemXFor(head.x, stemDown, head.headRx) - firstStemX) /
             Math.max(1, lastStemX - firstStemX);
           const endY = beamY1 + slant * Math.max(0, Math.min(1, t));
+          // The group's direction may flip this column: displaced
+          // heads and the flag bearer follow it (see
+          // applyStemDirection).
+          applyStemDirection(column, stemDown);
           for (const p of column.notes) {
-            p.stemDown = stemDown;
-            p.stemX = stemXFor(p.x, stemDown, p.headRx);
             p.stemEndY = endY;
             p.beamed = true;
           }
@@ -2169,6 +2555,26 @@ export function GrandStaff({
         for (const p of column.notes) p.stemEndY = endY;
       }
 
+      // Stem directions are final now (beams included), so each
+      // sign's base can be fixed: the leftmost head center of
+      // its chord within five steps of the sign — a displaced
+      // head near the sign is part of the chord the sign must
+      // clear. The sign then stands in its own dedicated column
+      // left of the whole chord, instead of being placed from
+      // its own head and biting into a displaced neighbour head
+      // (pianist review, 2026-12-13, session 14 bars 8-10). The
+      // layout reserved exactly this reach (noteColumnGeometry).
+      for (const column of columns) {
+        for (const p of column.notes) {
+          p.accidentalBaseX = Math.min(
+            p.x,
+            ...column.notes
+              .filter((other) => Math.abs(other.step - p.step) <= 5)
+              .map((other) => other.headX),
+          );
+        }
+      }
+
       // Ledger lines and accidentals, then stems, beams, flags,
       // noteheads, dots, and ties. The accidental glyphs (U+266F
       // sharp, U+266D flat, U+266E natural) are condensed to
@@ -2187,8 +2593,8 @@ export function GrandStaff({
         // full ink, so a note outside the staff (middle C between
         // the staves, say) reads at a glance instead of the line
         // hiding behind the head. The extension stays inside the
-        // accidental clearance (0.38 spaces) so a sign to the left
-        // never sits on the line.
+        // accidental clearance so a sign to the left never sits
+        // on the line.
         g.lineWidth = 1.25;
         for (const ledger of ledgerStepsFor(p.step, p.note.staff)) {
           const ly = Math.round(yForStep(ledger)) + 0.5;
@@ -2221,15 +2627,17 @@ export function GrandStaff({
             glyphScale * (kind === "sharp" ? 0.78 : kind === "flat" ? 0.88 : 0.8);
           const inkWidth = kind === "sharp" ? 451 : kind === "flat" ? 245 : 255;
           const halfWidth = (inkWidth / 2) * scaleX;
-          // Clearance is measured from the stem, not just the
-          // notehead: a stem-down stem runs down the head's left
-          // edge, exactly where the sign sits, and a sign placed
-          // by head clearance alone touches it (シ♭4・シ♮4). The
-          // layout already reserved the sign's width in the bar's
-          // beat width (or the padding after the previous barline),
-          // so the extra clearance comes out of that room, not out
-          // of the previous note.
-          const clearance = staffSpace * 0.38;
+          // Clearance is measured from the chord's leftmost head
+          // near the sign (accidentalBaseX) — and so also from a
+          // stem-down stem, which runs down the heads' left edge
+          // exactly where the sign sits: a sign placed by its own
+          // head's clearance alone touched the stem (シ♭4・シ♮4)
+          // and bit into displaced heads. The layout reserved
+          // this dedicated column in the bar's beat width (or
+          // the padding after the previous barline), so the
+          // clearance comes out of that room, not out of the
+          // previous note.
+          const clearance = staffSpace * ACCIDENTAL_CLEARANCE_SPACES;
           g.fillStyle = colors.text;
           g.globalAlpha = 0.92;
           // Outline, not text: U+266D/U+266E/U+266F can fall back
@@ -2243,7 +2651,7 @@ export function GrandStaff({
           // column always sits a constant margin from the head.
           drawGlyph(
             glyph,
-            Math.min(p.headX, p.x) - headRx - halfWidth - clearance - p.accidentalColumn * staffSpace * ACCIDENTAL_COLUMN_SPACES,
+            p.accidentalBaseX - headRx - halfWidth - clearance - p.accidentalColumn * staffSpace * ACCIDENTAL_COLUMN_SPACES,
             p.y,
             scaleX,
             scaleY,
@@ -2263,14 +2671,23 @@ export function GrandStaff({
       g.strokeStyle = colors.text;
       g.fillStyle = colors.text;
       g.globalAlpha = 0.92;
-      for (const p of placed) {
-        if (p.note.durBeats >= 4) continue;
-        if (p.x < clefColumn - rx * 3 || p.x > width + rx) continue;
+      // One stem per chord column, from the head farthest from
+      // the stem end to the end: drawing it once per chord tone
+      // stacked translucent strokes into a rough, darker pole in
+      // dense chords (pianist review, 2026-12-13).
+      for (const column of columns) {
+        const head = column.notes[0];
+        if (!head || column.durBeats >= 4) continue;
+        if (head.x < clefColumn - rx * 3 || head.x > width + rx) continue;
+        const farY = head.stemDown
+          ? Math.min(...column.notes.map((p) => p.y))
+          : Math.max(...column.notes.map((p) => p.y));
         g.lineWidth = stemThickness;
         g.beginPath();
-        g.moveTo(p.stemX, p.y);
-        g.lineTo(p.stemX, p.stemEndY);
+        g.moveTo(head.stemX, farY);
+        g.lineTo(head.stemX, head.stemEndY);
         g.stroke();
+        const p = column.notes.find((note) => note.flagBearer) ?? head;
         if (p.note.durBeats <= 0.75 && !p.beamed && p.flagBearer) {
           drawGlyph(
             p.note.durBeats === 0.25 ? MUSIC_GLYPHS.flag2 : MUSIC_GLYPHS.flag,
@@ -2379,9 +2796,54 @@ export function GrandStaff({
       // U+1D175/U+1D176 are format controls with no glyph of their
       // own, so the arc itself is drawn.)
       g.fillStyle = colors.text;
+      // A tie crossing a system break shows a half-tie stub at
+      // each edge, as engraved: out of the last note of one row,
+      // into the first note of the next.
+      const drawTieStub = (p: PlacedNote, direction: "out" | "in") => {
+        const dir = p.stemDown ? -1 : 1;
+        const y = p.y + dir * ry * 0.5;
+        const headEdge =
+          direction === "out" ? p.headX + p.headRx * 0.62 : p.headX - p.headRx * 0.62;
+        const farEdge =
+          direction === "out"
+            ? Math.min(width - 6, staffLineEndX - 2)
+            : clefColumn + 4;
+        if (Math.abs(farEdge - headEdge) < staffSpace * 0.4) return;
+        const bulge = staffSpace * 0.42;
+        const thickness = Math.max(1.1, staffSpace * 0.13);
+        g.globalAlpha = 0.88;
+        g.beginPath();
+        g.moveTo(headEdge, y);
+        g.quadraticCurveTo(
+          (headEdge + farEdge) / 2,
+          y + dir * (bulge + thickness),
+          farEdge,
+          y + dir * thickness * 0.4,
+        );
+        g.quadraticCurveTo(
+          (headEdge + farEdge) / 2,
+          y + dir * bulge,
+          headEdge,
+          y + dir * thickness,
+        );
+        g.closePath();
+        g.fill();
+        g.globalAlpha = 1;
+      };
       for (let i = 0; i < placed.length; i++) {
         const p = placed[i];
-        if (!p || !p.note.tieToNext) continue;
+        if (!p) continue;
+        if (p.note.tieFromPrev && quantized.isFirstSystem === false) {
+          const prev = placed.find(
+            (other) =>
+              other.note.tieToNext &&
+              other.note.midi === p.note.midi &&
+              other.note.staff === p.note.staff &&
+              Math.abs(other.note.beatPos + other.note.durBeats - p.note.beatPos) < 1e-6,
+          );
+          if (!prev) drawTieStub(p, "in");
+        }
+        if (!p.note.tieToNext) continue;
         const next = placed.find(
           (other) =>
             other.note.tieFromPrev &&
@@ -2389,7 +2851,10 @@ export function GrandStaff({
             other.note.staff === p.note.staff &&
             Math.abs(other.note.beatPos - (p.note.beatPos + p.note.durBeats)) < 1e-6,
         );
-        if (!next) continue;
+        if (!next) {
+          if (quantized.isFinalSystem === false) drawTieStub(p, "out");
+          continue;
+        }
         const dir = p.stemDown ? -1 : 1;
         const headRx = p.headRx;
         const nextHeadRx = next.headRx;
@@ -2411,8 +2876,8 @@ export function GrandStaff({
         const x2 = next.headX - nextHeadRx * 0.62;
         const span = Math.max(staffSpace * 0.6, x2 - x1);
         const bulge = Math.max(
-          staffSpace * 0.42,
-          Math.min(staffSpace * 0.85, span * 0.34),
+          staffSpace * 0.34,
+          Math.min(staffSpace * 0.72, span * 0.3),
         );
         const thickness = Math.max(1.1, staffSpace * 0.13);
         g.globalAlpha = 0.88;
@@ -2608,9 +3073,22 @@ export function GrandStaff({
       // Final barline (U+1D102): thin line plus thick line,
       // stretched to the grand staff's height like the barlines,
       // inset before the end of the grid like every barline; the
-      // staff lines end at its thick right edge.
+      // staff lines end at its thick right edge. A system that
+      // is not the last ends with an ordinary barline instead —
+      // the music continues on the next row.
       const endX = xForBeat(quantized.endBeat) - barlineInset;
-      if (endX + staffSpace * 1.1 < width + staffSpace) {
+      if (quantized.isFinalSystem === false) {
+        g.fillStyle = colors.text;
+        g.globalAlpha = 0.75;
+        drawGlyph(
+          MUSIC_GLYPHS.barline,
+          endX,
+          staffMidY,
+          glyphScale,
+          (staffBottomY - staffTopY) / 1000,
+        );
+        g.globalAlpha = 1;
+      } else if (endX + staffSpace * 1.1 < width + staffSpace) {
         g.fillStyle = colors.text;
         g.globalAlpha = 0.95;
         // Condensed horizontally so the thick line is about 0.28
@@ -2685,7 +3163,11 @@ export function GrandStaff({
     drawGlyph(MUSIC_GLYPHS.bassClef, 34, yForStep(24) + 644.5 * bassScale, bassScale);
     g.globalAlpha = 1;
 
-    if (compact && quantized?.beatsPerBar != null) {
+    if (
+      compact &&
+      quantized?.beatsPerBar != null &&
+      quantized.showTimeSignature !== false
+    ) {
       // Time-signature digits: the music font's own digit
       // outlines, condensed and sized so one digit sits inside
       // half the staff (the upper digit in the upper half, the
@@ -2753,21 +3235,101 @@ export function GrandStaff({
       }
       g.globalAlpha = 1;
     }
-    if (compact && quantized) {
+    // Bar-number pills in the top lane, measured once so the
+    // tempo mark below can keep a guaranteed gap from every one
+    // of them and the numbers themselves draw from the same
+    // measurements.
+    const barNumberPills: {
+      x: number;
+      label: string;
+      fontPx: number;
+      textW: number;
+      systemStart: boolean;
+      pillLeft: number;
+      pillRight: number;
+    }[] = [];
+    if (compact && quantized?.beatsPerBar != null) {
+      for (
+        let bar = quantized.firstDownbeatBeat;
+        bar < quantized.endBeat - 1e-6;
+        bar += quantized.beatsPerBar
+      ) {
+        const number =
+          barNumberAtBeat(bar, quantized.beatsPerBar, quantized.firstDownbeatBeat) +
+          quantized.barNumberOffset;
+        // Bar 1 at the very start is left unnumbered where the
+        // tempo mark sits; a retake take starting at, say, bar
+        // 10 numbers its first bar — that number is the point.
+        if (bar <= 1e-6 && number <= 1) continue;
+        const x = xForBeat(bar) - barlineInsetFor(bar) + 3;
+        if (x < clefColumn - 2 || x > width - 8) continue;
+        const systemStart = Math.abs(bar - quantized.firstDownbeatBeat) < 1e-6;
+        const fontPx = Math.max(
+          systemStart ? 19 : 18,
+          Math.round(staffSpace * (systemStart ? 1.34 : 1.24)),
+        );
+        g.font = `800 ${fontPx}px Georgia, "Times New Roman", serif`;
+        const label = `${number}`;
+        const textW = g.measureText(label).width;
+        barNumberPills.push({
+          x,
+          label,
+          fontPx,
+          textW,
+          systemStart,
+          pillLeft: x - 5,
+          pillRight: x - 5 + textW + 10,
+        });
+      }
+    }
+    if (compact && quantized && quantized.showTempoMark !== false) {
       // Tempo mark above the staff: a quarter note (U+1D15F) and
       // the estimated BPM, small and aligned above the first note
       // like the top-left of a score, clear of the clef's top
       // (the treble clef reaches above the staff at the left edge).
-      const markX = scoreX0 - staffSpace * 0.3;
-      const markY = Math.max(15, trebleTopY - staffSpace * 0.55);
+      // It keeps a guaranteed gap from every bar-number pill: a
+      // retake take numbers its first bar （第7小節…) right where
+      // the mark would sit, and a pickup take's first complete
+      // bar （第26小節 in session 14's third retake) can land just
+      // past the BPM digits, where the two nearly touched
+      // (pianist review, 2026-12-13). The mark steps left toward
+      // the corner when there is room, otherwise right past the
+      // pill; the number itself never moves off its barline.
+      const bpmLabel = `${Math.round(60 / quantized.beatSec)}`;
+      g.font = `700 ${Math.round(staffSpace * 0.66)}px Georgia, "Times New Roman", serif`;
+      const tempoWidth =
+        staffSpace * (0.62 + 0.44 + 0.26) + g.measureText(bpmLabel).width;
+      const tempoGap = Math.max(18, staffSpace * 0.8);
+      const tempoConflicts = (x: number) =>
+        barNumberPills.some(
+          (pill) =>
+            pill.pillRight > x - tempoGap &&
+            pill.pillLeft < x + tempoWidth + tempoGap,
+        );
+      let markX = scoreX0 - staffSpace * 0.3;
+      for (const pill of barNumberPills) {
+        if (
+          pill.pillRight <= markX - tempoGap ||
+          pill.pillLeft >= markX + tempoWidth + tempoGap
+        ) {
+          continue;
+        }
+        const leftX = pill.pillLeft - tempoGap - tempoWidth;
+        markX =
+          leftX >= 34 && !tempoConflicts(leftX)
+            ? leftX
+            : pill.pillRight + tempoGap;
+      }
+      const markY = TOP_LANE_BOTTOM_Y - 8;
       g.fillStyle = colors.text;
       g.globalAlpha = 0.92;
-      // The music font's quarter note, outline-drawn so the
-      // head and stem keep their engraved shape at this size:
-      // at 0.48 it stands about 1.9 spaces tall, head to tip —
-      // the size of a printed tempo mark against this staff
-      // (at 0.35 it read as a speck beside the digits).
-      drawGlyph(MUSIC_GLYPHS.quarterNote, markX, markY, glyphScale * 0.48, undefined, false, {
+      // The music font's quarter note, outline-drawn, sized to
+      // fit inside the top lane: at 0.34 it stands about 1.4
+      // spaces tall, head to stem tip — a printed tempo mark's
+      // proportion — and neither its stem nor its head reaches
+      // down into the notation (at 0.48 above the staff it was
+      // hidden behind the first high note).
+      drawGlyph(MUSIC_GLYPHS.quarterNote, markX, markY, glyphScale * 0.34, undefined, false, {
         forceOutline: true,
       });
       // The equals sign is drawn as two bars, not set as text: at
@@ -2778,14 +3340,10 @@ export function GrandStaff({
       const eqT = Math.max(1.2, staffSpace * 0.085);
       g.fillRect(eqX, markY - staffSpace * 0.14, eqW, eqT);
       g.fillRect(eqX, markY + staffSpace * 0.14 - eqT, eqW, eqT);
-      g.font = `700 ${Math.round(staffSpace * 0.72)}px Georgia, "Times New Roman", serif`;
+      g.font = `700 ${Math.round(staffSpace * 0.66)}px Georgia, "Times New Roman", serif`;
       g.textAlign = "left";
       g.textBaseline = "middle";
-      g.fillText(
-        `${Math.round(60 / quantized.beatSec)}`,
-        eqX + eqW + staffSpace * 0.26,
-        markY + 1,
-      );
+      g.fillText(bpmLabel, eqX + eqW + staffSpace * 0.26, markY + 1);
       g.globalAlpha = 1;
     }
 
@@ -2805,31 +3363,38 @@ export function GrandStaff({
       // one's place. The surface-colored halo knocks the trace
       // out behind the digits where a very high note's band
       // still reaches them, so the number always reads first.
-      g.fillStyle = colors.text;
-      g.globalAlpha = 1;
-      g.font = `700 ${Math.max(12, Math.round(staffSpace * 0.85))}px Georgia, "Times New Roman", serif`;
+      // Pianist review (2026-12-13): against headings naming
+      // 第7小節 / 第25小節 the printed numbers were still too
+      // small to match at a glance, so they are a full staff
+      // space tall now, and the first bar of the take — the
+      // number a heading or a retake points at — is larger
+      // still on an accent pill, findable without hunting.
+      // Follow-up review (same day): the mid-system numbers
+      // were still small enough to sink into high noteheads
+      // and accidentals, so every number now sits on an opaque
+      // pill (accent at the take's first bar, surface with a
+      // border elsewhere) that knocks the notation out behind it,
+      // a step larger and darker than before.
       g.textAlign = "left";
       g.textBaseline = "middle";
-      const numberY = Math.max(12, trebleTopY - staffSpace * 1.25);
-      for (
-        let bar = quantized.firstDownbeatBeat;
-        bar < quantized.endBeat - 1e-6;
-        bar += quantized.beatsPerBar
-      ) {
-        const number =
-          barNumberAtBeat(bar, quantized.beatsPerBar, quantized.firstDownbeatBeat) +
-          quantized.barNumberOffset;
-        // Bar 1 at the very start is left unnumbered where the
-        // tempo mark sits; a retake take starting at, say, bar
-        // 10 numbers its first bar — that number is the point.
-        if (bar <= 1e-6 && number <= 1) continue;
-        const x = xForBeat(bar) - barlineInsetFor(bar) + 3;
-        if (x < clefColumn || x > width - 8) continue;
-        g.strokeStyle = colors.surface;
-        g.lineWidth = 3.5;
-        g.lineJoin = "round";
-        g.strokeText(`${number}`, x, numberY);
-        g.fillText(`${number}`, x, numberY);
+      const numberY = TOP_LANE_CENTER_Y;
+      for (const pill of barNumberPills) {
+        const { x, label, fontPx, textW, systemStart } = pill;
+        g.font = `800 ${fontPx}px Georgia, "Times New Roman", serif`;
+        const pillH = fontPx + 7;
+        g.globalAlpha = 0.97;
+        g.fillStyle = systemStart ? colors.accentSoft : colors.surface;
+        g.beginPath();
+        g.roundRect(x - 5, numberY - pillH / 2, textW + 10, pillH, pillH / 2);
+        g.fill();
+        g.globalAlpha = systemStart ? 0.8 : 0.55;
+        g.strokeStyle = colors.accent;
+        g.lineWidth = 1.3;
+        g.stroke();
+        g.globalAlpha = 1;
+        g.fillStyle = colors.text;
+        g.globalAlpha = 1;
+        g.fillText(label, x, numberY);
       }
       g.globalAlpha = 1;
     }
@@ -2854,7 +3419,7 @@ export function GrandStaff({
       g.strokeStyle = colors.surface;
       g.stroke();
     }
-  }, [active, compact, quantized, musicFontReady, staffGapSteps, pxPerUnit]);
+  }, [active, compact, quantized, musicFontReady, staffGapSteps, pxPerUnit, stepRange]);
 
   useEffect(() => {
     const onResize = () => draw();
@@ -2910,33 +3475,35 @@ export function GrandStaff({
     <section
       className={
         compact
-          ? // Feedback scrolls, so the staff keeps about the practice
-            // screen's height there: squeezing it into a short box
-            // flattened the clefs and crowded the ledger lines and
-            // low notes against the bottom edge.
-            "mt-1 flex h-[clamp(312px,44dvh,384px)] w-full max-w-2xl shrink-0 flex-col"
+          ? "mt-1 flex h-[clamp(330px,48dvh,440px)] w-full shrink-0 flex-col"
           : "mt-1 flex max-h-[min(42dvh,340px)] min-h-0 w-full max-w-2xl flex-1 flex-col"
       }
       aria-label="五線の上の音の高さの流れ"
     >
-      <div className="flex h-6 shrink-0 items-center justify-between px-1">
-        <p className="min-w-0 flex-1 truncate text-right text-[13px] tabular-nums text-[var(--accent)]">
-          {noteLabel ? `今の音 ${noteLabel} あたり` : ""}
-        </p>
-      </div>
+      {!compact && (
+        <div className="flex h-6 shrink-0 items-center justify-between px-1">
+          <p className="min-w-0 flex-1 truncate text-right text-[13px] tabular-nums text-[var(--accent)]">
+            {noteLabel ? `今の音 ${noteLabel} あたり` : ""}
+          </p>
+        </div>
+      )}
       <div
-        ref={outerRef}
-        className="relative min-h-0 flex-1 overflow-hidden rounded-3xl bg-[var(--surface)]"
+        ref={setOuterEl}
+        className={`relative min-h-0 flex-1 overflow-hidden bg-[var(--surface)] ${
+          compact ? "rounded-2xl" : "rounded-3xl"
+        }`}
       >
         {compact ? (
-          // Feedback: sideways scrolling at the practice time scale.
-          // pan-x pan-y lets the browser pick the dominant direction,
-          // so vertical page scrolling still works from the staff.
+          // Feedback: one grand staff per take, scrolling
+          // sideways (the written score, or the raw trace alone
+          // when no tempo was read). pan-x pan-y lets the
+          // browser pick the dominant direction, so vertical
+          // page scrolling still works from the staff.
           <div
             ref={scrollRef}
             tabIndex={0}
             role="region"
-            aria-label="音の流れ。横にスクロールして全体を辿れます"
+            aria-label="記譜した楽譜。横にスクロールして全体を辿れます"
             className="h-full overflow-x-auto overflow-y-hidden"
             style={{ touchAction: "pan-x pan-y", overscrollBehaviorX: "contain" }}
             onScroll={(event) => {
