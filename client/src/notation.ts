@@ -14,7 +14,8 @@
 // must look at rendered screenshots before the change ships.
 // See AGENTS.md.
 
-import type { FeatureSummary } from "./audio";
+import type { FeatureSummary, Retake } from "./audio";
+import { barNumberAtBeat, meterNumerator, musicalBeat } from "../../server/src/measures";
 
 // Feedback score: the detected notes quantized onto the estimated beat
 // grid and written as notation — proper note values (dotted notes,
@@ -60,7 +61,17 @@ export interface QuantizedOverlay {
   rests: NotationRest[];
   beatSec: number;
   origin: number;
+  /** Quarter-note units per bar (4 for both 4/4 and 2/2). */
   beatsPerBar: number | null;
+  /** Written time signature numerator/denominator (2/2, 3/4, …). */
+  timeSigNumerator: number | null;
+  timeSigDenominator: number | null;
+  /**
+   * Added to locally counted bar numbers to get the number
+   * printed over the bar. Non-zero for a retake segment, whose
+   * bars keep the numbers they had on the first pass.
+   */
+  barNumberOffset: number;
   // Layout grouping even when no meter was estimated (4-beat groups,
   // but no barlines or time signature are drawn then).
   layoutBeatsPerBar: number;
@@ -111,7 +122,10 @@ export function scorePxPerUnit(viewportW: number): number {
 //    is written; with no meter read (no barlines drawn) a long
 //    silence is quarter rests, one per beat, never a half or
 //    whole rest implying a bar that was not established.
-export function quantizeNotes(features: FeatureSummary): QuantizedOverlay | null {
+export function quantizeNotes(
+  features: FeatureSummary,
+  options: { barNumberOffset?: number } = {},
+): QuantizedOverlay | null {
   if (features.tempoBpm == null || features.notes.length < 2) return null;
   const beatSec = 60 / features.tempoBpm;
   const first = features.notes[0];
@@ -527,8 +541,82 @@ export function quantizeNotes(features: FeatureSummary): QuantizedOverlay | null
     beatSec,
     origin,
     beatsPerBar,
+    timeSigNumerator: features.meter ? meterNumerator(features.meter) : null,
+    timeSigDenominator: features.meter ? (features.meter.beatUnit ?? 4) : null,
+    barNumberOffset: options.barNumberOffset ?? 0,
     layoutBeatsPerBar,
     firstDownbeatBeat,
     endBeat,
   };
+}
+
+export interface ScoreSegment {
+  /** The take's own features (notes in its time span, phase re-anchored). */
+  features: FeatureSummary;
+  /** The retake that started this take; null for the first take. */
+  retake: Retake | null;
+  /** Bar number of this take's first complete bar, as printed. */
+  firstBarNumber: number;
+  barNumberOffset: number;
+}
+
+/**
+ * Split a performance into takes at its retakes (弾き直し), one
+ * grand staff per take on the result screen. Each later take is
+ * re-anchored: its meter phase is the phase of the place the
+ * player returned to, and its bar numbers are that place's
+ * numbers — the overlap is drawn again under the same numbers,
+ * which is exactly how the player is thinking about it
+ * (「第○小節あたりへ戻って弾き直した」). Without retakes this
+ * is the single take, unchanged.
+ */
+export function splitScoreSegments(features: FeatureSummary): ScoreSegment[] {
+  const retakes = features.retakes ?? [];
+  if (retakes.length === 0 || features.notes.length === 0) {
+    return [{ features, retake: null, firstBarNumber: 1, barNumberOffset: 0 }];
+  }
+  const meter = features.meter;
+  const segments: ScoreSegment[] = [];
+  for (let index = 0; index <= retakes.length; index++) {
+    const retake = index === 0 ? null : (retakes[index - 1] ?? null);
+    const startSec = retake ? retake.atSec - 0.05 : -Infinity;
+    const endSec =
+      index < retakes.length ? (retakes[index]?.atSec ?? Infinity) - 0.05 : Infinity;
+    const notes = features.notes.filter(
+      (note) => note.start >= startSec && note.start < endSec,
+    );
+    if (notes.length === 0) continue;
+    let segmentMeter = meter;
+    let barNumberOffset = 0;
+    let firstBarNumber = 1;
+    if (meter && retake) {
+      const bpb = meter.beatsPerBar;
+      const firstDownbeat = (bpb - (meter.phase % bpb)) % bpb;
+      // Musical beat this take starts at: the place returned
+      // to, read through any earlier retakes' re-anchoring.
+      const musicalStart = musicalBeat(
+        retake.backToBeat,
+        retakes.filter((r) => r.atBeat < retake.atBeat),
+      );
+      const phase = (((meter.phase + musicalStart) % bpb) + bpb) % bpb;
+      segmentMeter = { ...meter, phase };
+      const localFirstDownbeat = (bpb - phase) % bpb;
+      const absoluteFirstBar = barNumberAtBeat(
+        musicalStart + localFirstDownbeat,
+        bpb,
+        firstDownbeat,
+      );
+      firstBarNumber = Math.max(1, absoluteFirstBar);
+      barNumberOffset = absoluteFirstBar - 1;
+    }
+    segments.push({
+      features: { ...features, notes, meter: segmentMeter, retakes: [] },
+      retake,
+      firstBarNumber,
+      barNumberOffset,
+    });
+  }
+  return segments.length > 0
+    ? segments
+    : [{ features, retake: null, firstBarNumber: 1, barNumberOffset: 0 }];
 }

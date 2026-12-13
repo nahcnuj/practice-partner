@@ -59,6 +59,10 @@ tempoBpm: number | null;
 pitchContour: string | null;
 /** Measure landmarks in words (measures.ts), when counted. */
 measureSummary?: string | null;
+/** Stored meter columns, when the session was counted in one. */
+meterBeatsPerBar?: number | null;
+meterBeatUnit?: number | null;
+meterCorrected?: boolean | null;
 heard: string;
 nextStep: string;
 createdAt: Date;
@@ -116,6 +120,9 @@ session.memo? `曲名: 「${session.memo}」`: `曲名: 入力なし`,
 `楽器・形態: ${MODE_LABEL[session.mode]}`,
 `練習の形: ${shape.label}（演奏時間 約${Math.round(session.durationSec)}秒、最長連続 約${Math.round(session.longestStretchSec)}秒）`,
 observation? `音の流れ: ${observation}`: null,
+session.meterBeatsPerBar != null
+? `拍子: ${session.meterBeatUnit === 2 && session.meterBeatsPerBar === 4 ? "2/2" : `${session.meterBeatsPerBar}/${session.meterBeatUnit ?? 4}`}拍子${session.meterCorrected ? "（ユーザーが教えてくれた拍子で補正済み。この拍子で小節を数えること）" : "（推定）"}`
+: null,
 session.measureSummary? `記譜の小節: ${session.measureSummary}`: null,
 session.tempoBpm
 ? `テンポの目安: BPM ${Math.round(session.tempoBpm)}（近似）`

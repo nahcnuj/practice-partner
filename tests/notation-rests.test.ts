@@ -38,6 +38,7 @@ function scaleFeatures(
       dur: 1,
     })),
     meter,
+    retakes: [],
   };
 }
 
@@ -75,5 +76,22 @@ describe("rests and the written meter", () => {
     const bass = (overlay?.rests ?? []).filter((rest) => rest.staff === "bass");
     expect(bass.map((rest) => rest.durBeats)).toEqual([4, 4]);
     expect(bass.every((rest) => rest.wholeBar)).toBe(true);
+  });
+});
+
+describe("2/2 written signature", () => {
+  test("2/2 spans four quarter units but signs 2 over 2", () => {
+    const overlay = quantizeNotes(
+      scaleFeatures({
+        beatsPerBar: 4,
+        beatUnit: 2,
+        confidence: 0.95,
+        phase: 0,
+        corrected: true,
+      }),
+    );
+    expect(overlay?.beatsPerBar).toBe(4);
+    expect(overlay?.timeSigNumerator).toBe(2);
+    expect(overlay?.timeSigDenominator).toBe(2);
   });
 });

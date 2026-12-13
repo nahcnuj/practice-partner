@@ -1122,7 +1122,10 @@ export function GrandStaff({
     // rounded corner of the bar's container.
     const timeSigWidth =
       compact && quantized?.beatsPerBar != null
-        ? staffSpace * (String(quantized.beatsPerBar).length * 1.05 + 1.45)
+        ? staffSpace *
+          (String(quantized.timeSigNumerator ?? quantized.beatsPerBar).length *
+            1.05 +
+            1.45)
         : 0;
     const clefColumn = Math.round(32 + staffSpace * 3.15 + timeSigWidth);
     // The gap opens around middle C (step 28): treble-side steps
@@ -2684,10 +2687,10 @@ export function GrandStaff({
 
     if (compact && quantized?.beatsPerBar != null) {
       // Time-signature digits: the music font's own digit
-      // outlines, condensed and sized so one digit fills half
-      // the staff (2 spaces tall: the upper digit in the upper
-      // half, the lower digit in the lower half, in BOTH
-      // staves), as engraved — not text digits sitting on the
+      // outlines, condensed and sized so one digit sits inside
+      // half the staff (the upper digit in the upper half, the
+      // lower digit in the lower half, in BOTH staves), as
+      // engraved — not text digits sitting on the
       // staff. A clear gap
       // separates them from the clefs, and
       // the outlines are forced because the digits served beside
@@ -2708,15 +2711,22 @@ export function GrandStaff({
             sigX + (i - (digits.length - 1) / 2) * staffSpace * 1.05,
             centerY,
             // Digit ink is about 735 units tall and 475 wide:
-            // 0.64 makes it about 1.85 spaces tall — filling its
-            // half of the staff with a clear margin at the outer
-            // line (at 0.67 the lower digit's foot sat within a
-            // pixel of the bottom line and read as spilling past
-            // it, most visibly in the bass, where that line is the
-            // grand staff's outer edge). 0.52 condenses it to
-            // about 1 space wide.
-            glyphScale * 0.52,
-            glyphScale * 0.64,
+            // 0.535 makes it about 1.55 spaces tall. At the
+            // earlier 0.64 (about 1.85 spaces) the lower
+            // digit's foot sat within a pixel or two of the
+            // bottom line — most visibly in the bass, where
+            // that line is the grand staff's outer edge — and
+            // read as spilling below the staff, in 4/4 as well
+            // as 2/2; even at 0.58, centered in its half, the
+            // bass lower digit still sat cramped against that
+            // line. So a few percent smaller again, and the
+            // pair pulled a hair toward the middle line (see
+            // the centers below), which grows the outer margin
+            // to about 0.28 space while the middle margin
+            // stays about 0.17. 0.46 condenses it to about
+            // 0.87 space wide.
+            glyphScale * 0.46,
+            glyphScale * 0.535,
             false,
             { forceOutline: true, strokeUnits: 9 },
           );
@@ -2724,16 +2734,21 @@ export function GrandStaff({
       };
       for (const topStep of [38, 26]) {
         const topY = yForStep(topStep);
-        drawTimeSigNumber(quantized.beatsPerBar, topY + staffSpace);
-        // The bass staff's lower digit sits a little higher than
-        // the exact lower-half center, so its foot ends clearly
-        // inside the bottom line instead of touching it — at the
-        // grand staff's outer edge a digit ending on the line
-        // reads as spilling below the staff (the treble's lower
-        // digit has the gap below it and needs no such lift).
+        // The written signature: 2/2 draws 2 over 2, not the
+        // four quarter units its bar spans.
         drawTimeSigNumber(
-          4,
-          topY + staffSpace * (topStep === 26 ? 2.92 : 3),
+          quantized.timeSigNumerator ?? quantized.beatsPerBar,
+          topY + staffSpace * 1.06,
+        );
+        // Each digit sits inside its own half of the staff,
+        // the pair pulled a hair toward the middle line
+        // (centers at 1.06 and 2.94 spaces instead of 1 and
+        // 3) so the outer lines — above all the bass staff's
+        // bottom line, the grand staff's outer edge — keep a
+        // clear margin from the digits, in both staves.
+        drawTimeSigNumber(
+          quantized.timeSigDenominator ?? 4,
+          topY + staffSpace * 2.94,
         );
       }
       g.globalAlpha = 1;
@@ -2801,14 +2816,15 @@ export function GrandStaff({
         bar < quantized.endBeat - 1e-6;
         bar += quantized.beatsPerBar
       ) {
-        if (bar <= 1e-6) continue; // bar 1 at the start: tempo mark's place
+        const number =
+          barNumberAtBeat(bar, quantized.beatsPerBar, quantized.firstDownbeatBeat) +
+          quantized.barNumberOffset;
+        // Bar 1 at the very start is left unnumbered where the
+        // tempo mark sits; a retake take starting at, say, bar
+        // 10 numbers its first bar — that number is the point.
+        if (bar <= 1e-6 && number <= 1) continue;
         const x = xForBeat(bar) - barlineInsetFor(bar) + 3;
         if (x < clefColumn || x > width - 8) continue;
-        const number = barNumberAtBeat(
-          bar,
-          quantized.beatsPerBar,
-          quantized.firstDownbeatBeat,
-        );
         g.strokeStyle = colors.surface;
         g.lineWidth = 3.5;
         g.lineJoin = "round";

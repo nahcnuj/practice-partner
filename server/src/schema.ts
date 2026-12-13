@@ -27,6 +27,17 @@ export const sessions = sqliteTable("sessions", {
   // sessions before it existed, or when no meter could be read.
   measureSummary: text("measure_summary"),
   intervalCv: real("interval_cv"),
+  // The meter this session's score and words were counted in:
+  // quarter units per bar, time-signature denominator (2 for
+  // 2/2), the first note's place in its bar, how much the
+  // accents supported it, and whether it is the player's own
+  // correction rather than an estimate. Null for sessions
+  // before meters were stored, or when none could be read.
+  meterBeatsPerBar: integer("meter_beats_per_bar"),
+  meterBeatUnit: integer("meter_beat_unit"),
+  meterPhase: integer("meter_phase"),
+  meterConfidence: real("meter_confidence"),
+  meterCorrected: integer("meter_corrected", { mode: "boolean" }),
   heard: text("heard").notNull(),
   nextStep: text("next_step").notNull(),
   closing: text("closing").notNull(),
@@ -69,6 +80,25 @@ export const recordings = sqliteTable("recordings", {
   sizeBytes: integer("size_bytes").notNull(),
   durationSec: real("duration_sec").notNull(),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// A meter the player taught us for one song (「小さな世界」は2/2).
+// Estimation alone read that piece as 4/4 once and 3/4 the next
+// time; once the player corrects it, the correction is kept here
+// and used as the reading for every later session of the same
+// song, and applied back to past sessions of it. pickupBeats is
+// the taught pickup length in quarter units, when the player
+// set it; null means the phase is read from each performance.
+export const songMeters = sqliteTable("song_meters", {
+  memo: text("memo").primaryKey(),
+  // Quarter-note units per bar (4 for both 4/4 and 2/2).
+  beatsPerBar: integer("beats_per_bar").notNull(),
+  // Time-signature denominator: 2 for 2/2, 4 otherwise.
+  beatUnit: integer("beat_unit").notNull(),
+  pickupBeats: integer("pickup_beats"),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
 });

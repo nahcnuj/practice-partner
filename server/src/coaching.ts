@@ -31,7 +31,14 @@
 // performance actually showed. No scores, and gaps or stops are
 // ordinary practice, never something to point at repeatedly.
 
-import { barTopsLine, type MeasureSummary } from "./measures";
+import {
+  barTopsLine,
+  meterLabel,
+  meterNumerator,
+  type MeasureMeter,
+  type MeasureSummary,
+  type Retake,
+} from "./measures";
 
 export type PracticeMode = "piano" | "band" | "voice" | "other";
 
@@ -44,7 +51,9 @@ export interface CoachingFeatures {
   intervalCv: number | null;
   dynamicsCv: number | null;
   pitchContour: string | null;
-  meter: { beatsPerBar: number; confidence: number; phase: number } | null;
+  meter: MeasureMeter | null;
+  /** 弾き直し detected in this performance (retakes.ts). */
+  retakes?: Retake[];
   /**
    * Measure landmarks counted from the same notes/tempo/meter the
    * score is written from (measures.ts), so a place can be named
@@ -217,13 +226,43 @@ export function describeForCoach(
     );
   }
   if (f.meter) {
-    // A weak reading leans on the ordinary grouping (an even
-    // sequence heard in four); pass it on as that kind of musical
-    // common sense, not as a finding.
+    if (f.meter.corrected) {
+      // The player's own knowledge of their sheet music. This
+      // piece was read as 4/4, then 3/4, before the player said
+      // 「この曲は2/2だ」 — from then on the taught meter is
+      // fact, and the words must never re-estimate it away.
+      lines.push(
+        `拍子: ${meterLabel(f.meter)}拍子（ユーザーが教えてくれた拍子で、補正済み。小節はこの拍子で数えること。推定し直したり、別の拍子に触れたりしないこと）`,
+      );
+    } else {
+      // A weak reading leans on the ordinary grouping (an even
+      // sequence heard in four); pass it on as that kind of
+      // musical common sense, not as a finding.
+      lines.push(
+        f.meter.confidence >= 0.6
+          ? `拍子の推定: ${meterLabel(f.meter)} 拍子あたり（アクセントからの推定で、断定はしないこと）`
+          : `拍子の捉え方: アクセントの手がかりは弱く、よくある${meterLabel(f.meter)}として区切って捉えた目安（確信度は低め）。拍子を断定せず、触れるなら「${meterNumerator(f.meter)}つずつのまとまり」のように軽く触れる程度にすること`,
+      );
+    }
+  }
+  if (f.retakes && f.retakes.length > 0) {
+    // Going back and replaying is this player's natural practice
+    // shape. Name it as the practice working — where they went
+    // back to, whether it joined up — never as a failure, a
+    // mistake, or a break to be eliminated.
+    const places = f.measures?.retakes ?? [];
+    const detail =
+      places.length > 0
+        ? places
+            .map((retake) =>
+              retake.connected
+                ? `第${retake.fromBar}小節あたりへ戻って弾き直し、重なった部分を越えてつながった`
+                : `第${retake.fromBar}小節あたりへ戻って弾き直した`,
+            )
+            .join("。")
+        : "少し手前へ戻って弾き直した";
     lines.push(
-      f.meter.confidence >= 0.6
-        ? `拍子の推定: ${f.meter.beatsPerBar}/4 拍子あたり（アクセントからの推定で、断定はしないこと）`
-        : `拍子の捉え方: アクセントの手がかりは弱く、よくある${f.meter.beatsPerBar}/4として区切って捉えた目安（確信度は低め）。拍子を断定せず、触れるなら「${f.meter.beatsPerBar}つずつのまとまり」のように軽く触れる程度にすること`,
+      `弾き直し: ${detail}。詰まったら少し手前へ戻って重ねて弾き直すのは、この人の自然な練習の形で、重なりは構わない。失敗・間違い・中断として扱わず、どこから戻ったか、つながったかを練習が進んだ形として言葉にすること。`,
     );
   }
   if (f.measures) {
@@ -281,6 +320,7 @@ ${titleNote}
 - 場所に触れるなら、記譜の小節番号で言うこと（例:「高いほうへ上がる山は第38小節あたりにあったね」）。「後半で上がっていくところ」「山の手前」のような、番号のない曖昧な場所の言い方だけで済ませないこと。小節番号の材料がないときは、番号を推測して作らないこと。
 - 点数・採点・順位は付けない。正確さの判定もしない。間違えた箇所や楽譜との一致も断定しない。速さのことは「脈拍」ではなく「テンポ」と言う。
 - 練習では、区切って止まることや間が空くことは普通です（確認したり考えたりするため）。間や停止を指摘したり、問題として扱ったりしないこと。「間が空いた」「止まった」「つまずき」のような言い方はしない。次の一手も、間をなくすことを前提にしない。
+- 弾き直し（少し手前へ戻って、同じ部分を重ねて弾き直すこと）が材料にあるときは、それを失敗や間違いとして扱わないこと。どこから戻ったか、重なった部分を越えてつながったかを、練習が進んだ形として言葉にすること。次の一手も、戻ることをやめさせる方向ではなく、戻った場所の前後を取り出してつなげる方向にすること。
 - heard: 聴いた感じを${midPractice ? "1〜2" : "2〜3"}文で。曲名と練習の形から入り、前回の同じ曲との変化があれば触れる。具体的な数字は1つまで。励ましは大げさにせず、実際に聴こえた形に触れる。
 - nextStep: 「通しで弾けたね」の確認で終わらせないこと。通して弾いただけでは、まだ練習にはなっていない。ただ弾いた状態から練習に変える具体的な方法を1つ、今回の演奏から読み取れる形で提案すること。例えば、通しで弾けたなら、山の小節が分かっているときは「第36小節あたりから戻って、第38小節の山の前後だけ取り出して、片手ずつ確かめてから両手でゆっくり繰り返し、前後をつなげてからもう一度通す」のように小節番号で範囲を示し、分からないときは「引っかかったと感じた数小節だけ取り出して、テンポを落として繰り返し、前後をつなげてからもう一度通す」、両手で弾いたなら「その部分を片手ずつ確かめてから両手に戻す」、短い部分の繰り返しだったなら「前後を少し広げてつなげる」、短い確認だったなら「冒頭から少し先まで通してみる」。1〜2文。「次は〜してみようか」のような誘う言い方で、どこを・どう・何回くらいかが分かる具体さにすること。
 - closing: ${midPractice ? "弾き続けながら受け取れる、短い相づち一言。「聴いてるよ」のような安心感があってよい。" : "練習を続ける気が起きにくい人にも届く、短い一言。5分で終えてもいい、という軽さがあってよい。"}
@@ -354,7 +394,16 @@ export function fallbackFeedback(
       ? f.measures.latePeakBar
       : null;
   const observation = musicalObservation(f.pitchContour, mode);
-  if (latePeakBar != null && shape.kind === "through") {
+  const retakePlaces = !midPractice ? (f.measures?.retakes ?? []) : [];
+  const firstRetake = retakePlaces[0];
+  if (firstRetake) {
+    heardParts.push(
+      firstRetake.connected
+        ? `途中で第${firstRetake.fromBar}小節あたりへ戻って弾き直して、重なった部分を越えてつながったね。戻って重ねるのは、つながりを作る練習そのものだよ。`
+        : `途中で第${firstRetake.fromBar}小節あたりへ戻って弾き直したね。少し手前から重ねて入るのは、つながりを作る入り方だよ。`,
+    );
+  }
+  if (latePeakBar != null && shape.kind === "through" && heardParts.length < 3) {
     heardParts.push(
       `高いほうへ上がる山は第${latePeakBar}小節あたりにあって、全${f.measures?.totalBars}小節の記譜で辿れるよ。`,
     );

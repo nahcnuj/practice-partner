@@ -47,6 +47,10 @@ const PREVIOUS_CHECK: PreviousPractice = {
 // 「後半で高いほうへ上がっていくところ」.
 const MEASURES_39: MeasureSummary = {
   beatsPerBar: 4,
+  meterLabel: "4/4",
+  beatUnit: 4,
+  corrected: false,
+  retakes: [],
   confidence: 0.61,
   pickupBeats: 0,
   totalBars: 39,
@@ -255,5 +259,47 @@ describe("measure numbers in the words: 山は第38小節", () => {
       PREVIOUS_CHECK,
     );
     expect(prompt).toContain("番号を推測して作らない");
+  });
+});
+
+describe("corrected meter and retakes in the words", () => {
+  const corrected: CoachingFeatures = {
+    ...THROUGH_97S,
+    meter: { beatsPerBar: 4, beatUnit: 2, confidence: 0.95, phase: 0, corrected: true },
+    retakes: [
+      {
+        atSec: 40,
+        backToSec: 32,
+        atBeat: 64,
+        backToBeat: 48,
+        overlapBeats: 16,
+        gapBeats: 3,
+        connected: true,
+      },
+    ],
+    measures: {
+      ...MEASURES_39,
+      meterLabel: "2/2",
+      beatUnit: 2,
+      corrected: true,
+      retakes: [{ fromBar: 13, overlapBars: 4, connected: true }],
+      text: "教えてもらった拍子で記譜し直すと全39小節（2/2拍子）。途中で第13小節あたりへ戻って弾き直し、重なった部分を越えてつながった。高いほうへ上がる山は第38小節あたりで、最後は第39小節。",
+    },
+  };
+
+  test("prompt treats the taught 2/2 as fact, not an estimate", () => {
+    const prompt = buildCoachPrompt("piano", "小さな世界", corrected, PREVIOUS_CHECK);
+    expect(prompt).toContain("拍子: 2/2拍子（ユーザーが教えてくれた拍子で、補正済み");
+    expect(prompt).not.toContain("拍子の推定: 4/4");
+  });
+
+  test("prompt and fallback name the retake as practice, not failure", () => {
+    const prompt = buildCoachPrompt("piano", "小さな世界", corrected, PREVIOUS_CHECK);
+    expect(prompt).toContain("第13小節あたりへ戻って弾き直し");
+    expect(prompt).toContain("失敗・間違い・中断として扱わず");
+    const feedback = fallbackFeedback("piano", "小さな世界", corrected, PREVIOUS_CHECK);
+    expect(feedback.heard).toContain("第13小節あたりへ戻って弾き直して");
+    expect(feedback.heard).toContain("つながった");
+    expect(feedback.heard).not.toMatch(/失敗|間違い|中断/);
   });
 });

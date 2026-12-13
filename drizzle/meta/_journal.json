@@ -43,6 +43,13 @@
       "when": 1797146511711,
       "tag": "0006_add_measure_summary",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797148469287,
+      "tag": "0007_meter_corrections_and_session_meter",
+      "breakpoints": true
     }
   ]
 }

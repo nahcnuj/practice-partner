@@ -2,6 +2,11 @@
 // (onsets, pauses, register balance, pulse) plus a live stream of plain
 // words. Audio itself is never recorded or sent anywhere.
 
+import type { MeasureMeter, Retake } from "../../server/src/measures";
+import { detectRetakes } from "../../server/src/retakes";
+
+export type { MeasureMeter, Retake };
+
 // How many detected notes a summary carries for the written score
 // and the measure landmarks. This was 160, which silently cut the
 // opening off a 97-second two-handed through-play (「小さな世界」,
@@ -34,12 +39,18 @@ export interface FeatureSummary {
   // the raw pitch bar. Estimates, like the contour words.
   notes: { midi: number; start: number; dur: number }[];
   // Meter reading: accent periodicity judged relative to this
-  // performance, with a musical prior toward 4/4 when the accents
-  // are weak or even (see estimateMeter). Null only when there is
-  // no beat grid to read a meter from. Confidence says how much
-  // the accents themselves supported the reading; the UI hedges
-  // its wording by it instead of dropping the barlines.
-  meter: { beatsPerBar: number; confidence: number; phase: number } | null;
+  // performance (see estimateMeter), including 2/2 as a candidate
+  // beside 2/4・3/4・4/4, or the player's own correction for this
+  // song when one is known (corrected: true). Null only when
+  // there is no beat grid to read a meter from. Confidence says
+  // how much the accents themselves supported the reading; the
+  // UI hedges its wording by it instead of dropping the barlines.
+  meter: MeasureMeter | null;
+  // 弾き直し (retakes): places where the player went back a
+  // little and replayed, overlapping what they had just played.
+  // The score re-anchors there instead of counting on; see
+  // server/src/retakes.ts. Empty when the playing never went back.
+  retakes: Retake[];
 }
 
 export interface ListenEvent {
@@ -969,13 +980,17 @@ export function detectPolyphonicNotes(
  */
 function pulseFromNotes(
   notes: NoteEvent[],
-  history: LiveState["history"],
+  // The whole session's loudness trail, NOT the pitch bar's
+  // 45-second display history. Reading tempo/meter from the
+  // display window was a real bug (2026-12-13): a 97-second
+  // through-play's meter came from its last 45 seconds only,
+  // and the phase — the first note's place in its bar — was
+  // measured from an arbitrary mid-piece onset, then applied
+  // to the piece's first note. The same song read 4/4 one time
+  // and 3/4 the next, with the pickup shifting between takes.
+  rmsTrail: { t: number; rms: number }[],
 ): { times: number[]; peaks: number[] } {
-  const historyStart = history[0]?.t;
-  const starts = notes
-    .map((note) => note.start)
-    .filter((start) => historyStart == null || start >= historyStart - 0.1)
-    .sort((a, b) => a - b);
+  const starts = notes.map((note) => note.start).sort((a, b) => a - b);
   const times: number[] = [];
   for (const start of starts) {
     const last = times[times.length - 1];
@@ -983,7 +998,7 @@ function pulseFromNotes(
   }
   const peaks = times.map((start) => {
     let peak = 0;
-    for (const sample of history) {
+    for (const sample of rmsTrail) {
       if (sample.t < start - 0.02) continue;
       if (sample.t > start + 0.12) break;
       peak = Math.max(peak, sample.rms);
@@ -991,6 +1006,20 @@ function pulseFromNotes(
     return peak > 0 ? peak : 0.05;
   });
   return { times, peaks };
+}
+
+/**
+ * A meter the player has taught us for this song (「この曲は2/2」).
+ * When present it is not a soft prior: the signature is the
+ * player's own knowledge of their sheet music, so estimation
+ * only fills in the phase (where the first note sits in its
+ * bar) unless the pickup length was taught too.
+ */
+export interface MeterHint {
+  beatsPerBar: number;
+  beatUnit: 2 | 4;
+  /** Pickup length in quarter units, when taught; null = read the phase. */
+  pickupBeats: number | null;
 }
 
 /**
@@ -1009,31 +1038,46 @@ function pulseFromNotes(
  *   winsorized at the performance's own median ± 2.5 robust
  *   standard deviations (MAD-based), so one resonating pitch
  *   cannot speak for the whole bar.
- * - Each candidate meter (2, 3, 4 beats per bar) is scored by the
- *   correlation between accent strength and the accent profile
- *   that meter implies (4/4: strong–weak–medium–weak) — an effect
- *   size relative to this performance's own accent spread, so a
- *   quiet, unsteady performance is judged by its own variation,
- *   not by a steady one's.
- * - Candidates are compared with each other, with a musical
- *   prior added: an even sequence of notes is ordinarily heard
- *   in four (a scale is grouped four at a time), and practice
- *   usually starts on a downbeat. Weak or even accents therefore
- *   lean to 4/4 from the first note, at low confidence, instead
- *   of leaving the score without barlines; clear 2/4 or 3/4
- *   accents easily outweigh the prior.
+ * - Each candidate meter — 2/4, 3/4, 4/4, and 2/2 — is scored
+ *   by the correlation between accent strength and the accent
+ *   profile that meter implies, blended with where onsets land
+ *   in the bar (a downbeat usually has a note starting on it;
+ *   long notes and rests leave weak beats empty in a pattern
+ *   the meter predicts). Both are effect sizes relative to this
+ *   performance's own spread.
+ * - 2/2 shares its bar length and barlines with 4/4; what
+ *   separates them is the beat unit. In 2/2 the two half-note
+ *   beats carry the bar and the quarter subdivisions between
+ *   them are weak or empty, and the quarter pulse tends to run
+ *   faster (the beat being felt is the half note). In 4/4 all
+ *   four quarters are beats, with a medium third. The profiles
+ *   and priors encode exactly that, and no more: at a moderate
+ *   tempo with even quarters the two are genuinely hard to tell
+ *   apart by ear, which is why the player can correct the meter
+ *   and have the correction remembered for the song.
+ * - The prior toward 4/4 for an even sequence is deliberately
+ *   small. It used to be large enough to pull a 2/2 piece into
+ *   4/4 whenever accents were weak; now an even sequence still
+ *   leans 4/4 at low confidence (a scale is grouped in four),
+ *   but clear 2/2, 2/4, or 3/4 shapes outweigh it easily.
+ *   Starting on the downbeat carries a modest prior of its
+ *   own: practice usually starts at a barline (the first
+ *   chord), and without it the same song's phase flipped
+ *   between takes on weak accents. A clear pickup still wins.
  *
  * Null is reserved for having nothing to read a meter from: no
  * tempo, or fewer than nine onsets landing on the beat grid.
  * Confidence reports how much the accents themselves supported
  * the reading (prior-only readings sit near 0.44); callers hedge
- * their wording by it rather than dropping the meter.
+ * their wording by it rather than dropping the meter. A taught
+ * meter (hint) returns at high confidence, marked corrected.
  */
 export function estimateMeter(
   onsetTimes: number[],
   onsetPeaks: number[],
   tempoBpm: number | null,
-): { beatsPerBar: number; confidence: number; phase: number } | null {
+  hint?: MeterHint | null,
+): MeasureMeter | null {
   if (tempoBpm == null || onsetTimes.length < 9) return null;
   const beatSec = 60 / tempoBpm;
   const origin = onsetTimes[0];
@@ -1077,86 +1121,156 @@ export function estimateMeter(
     accents.reduce((sum, v) => sum + (v - accentMean) ** 2, 0) / accents.length,
   );
 
-  interface Candidate {
+  interface CandidateDef {
     beatsPerBar: number;
+    beatUnit: 2 | 4;
+    /** Accent level each quarter position in the bar implies. */
+    profile: number[];
+    /** How likely a note starts on each quarter position. */
+    presence: number[];
+    prior: number;
+  }
+  // Priors in effect-size units, kept small on purpose (see the
+  // doc comment): 4/4 is the ordinary grouping for an even
+  // sequence, but only just. 2/2's prior rises with the quarter
+  // pulse — cut time is felt in two half-note beats, so a fast
+  // quarter pulse with weak subdivisions is its signature —
+  // and falls at slow tempi, where four quarter beats are the
+  // natural feel. Clear accents (effect ~0.5+) swamp all of
+  // these; weak ones lean the way a listener would lean.
+  const cutTimePrior =
+    tempoBpm >= 132 ? 0.06 : tempoBpm >= 112 ? 0.03 : tempoBpm >= 96 ? 0.0 : -0.04;
+  const defs: CandidateDef[] = [
+    { beatsPerBar: 2, beatUnit: 4, profile: [2, 0], presence: [1, 0.7], prior: 0.02 },
+    { beatsPerBar: 3, beatUnit: 4, profile: [2, 0, 0], presence: [1, 0.7, 0.7], prior: 0 },
+    { beatsPerBar: 4, beatUnit: 4, profile: [3, 1, 2, 1], presence: [1, 0.8, 0.9, 0.8], prior: 0.05 },
+    // 2/2: two half-note beats. The quarters between them are
+    // subdivisions — weak when present, often absent entirely.
+    { beatsPerBar: 4, beatUnit: 2, profile: [3, 0.2, 2.4, 0.2], presence: [1, 0.35, 1, 0.35], prior: cutTimePrior },
+  ];
+
+  interface Candidate {
+    def: CandidateDef;
     phase: number;
-    /** Accent-profile correlation, -1..1. */
+    /** Blended accent + presence correlation, -1..1. */
     effect: number;
     /** Effect plus the musical prior; what candidates compete on. */
     adjusted: number;
   }
-  // Prior in effect-size units: 4/4 is the ordinary grouping for
-  // an even sequence, 2/4 next; starting on the downbeat is the
-  // ordinary place to start. Clear accents (effect ~0.5+) swamp
-  // these; weak ones lean the way a listener would lean.
-  const meterPrior: Record<number, number> = { 2: 0.03, 3: 0, 4: 0.1 };
-  // The accent profile each meter implies, in relative levels.
-  // 4/4's medium beat 3 is what separates it from 2/4, whose
-  // profile the same playing also fits at half the bar length.
-  const accentProfile: Record<number, number[]> = {
-    2: [1, 0],
-    3: [2, 0, 0],
-    4: [3, 1, 2, 1],
+
+  const correlation = (expected: number[], values: number[]): number => {
+    const n = values.length;
+    if (n === 0) return 0;
+    const expectedMean = expected.reduce((sum, v) => sum + v, 0) / n;
+    const valueMean = values.reduce((sum, v) => sum + v, 0) / n;
+    let covariance = 0;
+    let expectedVariance = 0;
+    let valueVariance = 0;
+    for (let i = 0; i < n; i++) {
+      const expectedDeviation = (expected[i] ?? 0) - expectedMean;
+      const valueDeviation = (values[i] ?? 0) - valueMean;
+      covariance += expectedDeviation * valueDeviation;
+      expectedVariance += expectedDeviation ** 2;
+      valueVariance += valueDeviation ** 2;
+    }
+    // The epsilon guard matters: perfectly even accents leave
+    // only floating-point noise in the spread, and dividing by
+    // it would invent a correlation out of rounding.
+    if (expectedVariance <= 1e-12 || valueVariance <= 1e-12) return 0;
+    return covariance / Math.sqrt(expectedVariance * valueVariance);
   };
+
   const candidates: Candidate[] = [];
-  for (const beatsPerBar of [2, 3, 4]) {
-    const profile = accentProfile[beatsPerBar] ?? [];
+  for (const def of defs) {
+    if (
+      hint &&
+      (def.beatsPerBar !== hint.beatsPerBar || def.beatUnit !== hint.beatUnit)
+    ) {
+      continue;
+    }
+    const { beatsPerBar } = def;
     let best: Candidate | null = null;
-    // Try every phase: the first onset need not be a downbeat.
+    // Try every phase: the first onset need not be a downbeat,
+    // and a pickup is an ordinary way for a song to start.
     for (let phase = 0; phase < beatsPerBar; phase++) {
+      if (hint?.pickupBeats != null) {
+        const taughtPhase =
+          ((beatsPerBar - (hint.pickupBeats % beatsPerBar)) % beatsPerBar);
+        if (phase !== taughtPhase) continue;
+      }
       let downCount = 0;
-      const expected: number[] = [];
+      const expectedAccent: number[] = [];
       for (let i = 0; i < placed.length; i++) {
         const beat = placed[i]?.beat ?? 0;
-        const inBar = (beat + phase) % beatsPerBar;
+        const inBar = (((beat + phase) % beatsPerBar) + beatsPerBar) % beatsPerBar;
         if (inBar === 0) downCount += 1;
-        expected.push(profile[inBar] ?? 0);
+        expectedAccent.push(def.profile[inBar] ?? 0);
       }
       if (downCount < 3 || placed.length - downCount < 5) continue;
-      const expectedMean =
-        expected.reduce((sum, v) => sum + v, 0) / expected.length;
-      let covariance = 0;
-      let expectedVariance = 0;
-      for (let i = 0; i < placed.length; i++) {
-        const expectedDeviation = (expected[i] ?? 0) - expectedMean;
-        covariance += expectedDeviation * ((accents[i] ?? 0) - accentMean);
-        expectedVariance += expectedDeviation ** 2;
+      const accentEffect =
+        accentSd > 1e-9 ? correlation(expectedAccent, accents) : 0;
+      // Onset presence over the whole beat span: which quarter
+      // positions actually get a note starting on them. This is
+      // what hears a half-note beat (positions 1 and 3 empty)
+      // and what keeps a 3/4 reading from winning on accents
+      // alone when the notes themselves group in four.
+      const expectedPresence: number[] = [];
+      const actualPresence: number[] = [];
+      for (let beat = firstBeat; beat <= lastBeat; beat++) {
+        const inBar = (((beat + phase) % beatsPerBar) + beatsPerBar) % beatsPerBar;
+        expectedPresence.push(def.presence[inBar] ?? 0);
+        actualPresence.push(strengthByBeat.has(beat) ? 1 : 0);
       }
-      // The epsilon guard matters: perfectly even accents leave
-      // only floating-point noise in the spread, and dividing by
-      // it would invent a correlation out of rounding.
-      const effect =
-        accentSd > 1e-9 && expectedVariance > 0
-          ? covariance /
-            Math.sqrt(expectedVariance * placed.length * accentSd ** 2)
-          : 0;
+      const presenceEffect = correlation(expectedPresence, actualPresence);
+      const effect = accentEffect * 0.72 + presenceEffect * 0.28;
       const adjusted =
-        effect + (meterPrior[beatsPerBar] ?? 0) + (phase === 0 ? 0.03 : 0);
+        effect + def.prior + (phase === 0 ? 0.04 : 0);
       if (!best || adjusted > best.adjusted) {
-        best = { beatsPerBar, phase, effect, adjusted };
+        best = { def, phase, effect, adjusted };
       }
     }
     if (best) candidates.push(best);
   }
-  if (candidates.length === 0) return null;
+  if (candidates.length === 0) {
+    // A taught meter with too little grid to place a phase on
+    // still stands: the player knows their sheet music.
+    if (hint) {
+      const beatsPerBar = hint.beatsPerBar;
+      return {
+        beatsPerBar,
+        beatUnit: hint.beatUnit,
+        confidence: 0.95,
+        phase:
+          hint.pickupBeats != null
+            ? (beatsPerBar - (hint.pickupBeats % beatsPerBar)) % beatsPerBar
+            : 0,
+        corrected: true,
+      };
+    }
+    return null;
+  }
   candidates.sort((a, b) => b.adjusted - a.adjusted);
   let chosen = candidates[0];
   if (!chosen) return null;
 
-  // A 4/4 accent pattern (strong–weak–medium–weak) also fits 2/4
-  // with the medium beat as a downbeat. What separates them is
-  // the hierarchy inside the bar: if the 4-beat downbeats stand
+  // A four-quarter accent pattern (strong–weak–medium–weak) also
+  // fits 2/4 with the medium beat as a downbeat. What separates
+  // them is the hierarchy inside the bar: if the downbeats stand
   // well above the beat-3 accents at the aligned phase (a ratio
-  // within this performance), it is four, not two — even when
-  // the 2/4 correlation edges out the 4/4 one.
-  const four = candidates.find((entry) => entry.beatsPerBar === 4);
-  const two = candidates.find((entry) => entry.beatsPerBar === 2);
+  // within this performance), the bar is four quarters long —
+  // 4/4 or 2/2 — not two, even when the 2/4 correlation edges
+  // out the four-quarter one.
+  const fourQuarter = candidates
+    .filter((entry) => entry.def.beatsPerBar === 4)
+    .sort((a, b) => b.adjusted - a.adjusted)[0];
+  const two = candidates.find((entry) => entry.def.beatsPerBar === 2);
   if (
-    four &&
+    !hint &&
+    fourQuarter &&
     two &&
-    four.effect > 0 &&
-    four.phase % 2 === two.phase &&
-    (chosen === four || chosen === two)
+    fourQuarter.effect > 0 &&
+    fourQuarter.phase % 2 === two.phase &&
+    (chosen === fourQuarter || chosen === two)
   ) {
     let downSum = 0;
     let downCount = 0;
@@ -1165,7 +1279,7 @@ export function estimateMeter(
     for (let i = 0; i < placed.length; i++) {
       const beat = placed[i]?.beat ?? 0;
       const accent = accents[i] ?? 0;
-      const inBar = (beat + four.phase) % 4;
+      const inBar = (((beat + fourQuarter.phase) % 4) + 4) % 4;
       if (inBar === 0) {
         downSum += accent;
         downCount += 1;
@@ -1179,10 +1293,19 @@ export function estimateMeter(
       beatThreeCount >= 3 &&
       Math.exp(downSum / downCount - beatThreeSum / beatThreeCount) >= 1.25
     ) {
-      chosen = four;
+      chosen = fourQuarter;
     }
   }
 
+  if (hint) {
+    return {
+      beatsPerBar: chosen.def.beatsPerBar,
+      beatUnit: chosen.def.beatUnit,
+      confidence: 0.95,
+      phase: chosen.phase,
+      corrected: true,
+    };
+  }
   const runnerUp = Math.max(
     ...candidates
       .filter((entry) => entry !== chosen)
@@ -1197,7 +1320,51 @@ export function estimateMeter(
       0.42 + 0.65 * Math.max(0, chosen.effect) + 0.25 * Math.max(0, margin),
     ),
   );
-  return { beatsPerBar: chosen.beatsPerBar, confidence, phase: chosen.phase };
+  return {
+    beatsPerBar: chosen.def.beatsPerBar,
+    beatUnit: chosen.def.beatUnit,
+    confidence,
+    phase: chosen.phase,
+  };
+}
+
+/**
+ * Phase (the first note's place in its bar) from the notes alone,
+ * for re-notating a performance under a corrected meter when the
+ * accent peaks are no longer at hand. Downbeats are where low
+ * notes and long notes start and where onsets gather; the phase
+ * that puts the most of that weight on bar starts wins. This is
+ * only a phase reading — the signature itself is the player's.
+ */
+export function estimatePhaseFromNotes(
+  notes: { midi: number; start: number; dur: number }[],
+  tempoBpm: number | null,
+  beatsPerBar: number,
+): number {
+  if (tempoBpm == null || tempoBpm <= 0 || notes.length === 0) return 0;
+  const beatSec = 60 / tempoBpm;
+  const origin = Math.min(...notes.map((note) => note.start));
+  let bestPhase = 0;
+  let bestScore = -Infinity;
+  for (let phase = 0; phase < beatsPerBar; phase++) {
+    let score = phase === 0 ? 0.5 : 0;
+    for (const note of notes) {
+      const beatFloat = (note.start - origin) / beatSec;
+      const beat = Math.round(beatFloat);
+      if (Math.abs(beatFloat - beat) > 0.2) continue;
+      const inBar = (((beat + phase) % beatsPerBar) + beatsPerBar) % beatsPerBar;
+      const weight =
+        1 + (note.midi < 60 ? 1.2 : 0) + Math.min(1.5, note.dur / beatSec / 2);
+      if (inBar === 0) score += weight;
+      else if (beatsPerBar === 4 && inBar === 2) score += weight * 0.45;
+      else score -= weight * 0.25;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestPhase = phase;
+    }
+  }
+  return bestPhase;
 }
 
 export class ListeningEngine {
@@ -1288,6 +1455,15 @@ export class ListeningEngine {
   private noteClearAt = 0;
 
   private history: LiveState["history"] = [];
+  // Whole-session loudness trail at ~20 samples a second, for
+  // accent strengths in tempo/meter reading. The display history
+  // above is a 45-second window; reading the meter from it made
+  // long sessions' phase (pickup) arbitrary — see pulseFromNotes.
+  private rmsTrail: { t: number; rms: number }[] = [];
+  private rmsTrailPeak = 0;
+  private rmsTrailLastAt = -1;
+  // A meter the player taught us for this song, when known.
+  private meterHint: MeterHint | null;
   // Every pitch estimate, kept for the contour summary. ~11 samples a
   // second, so even a long session stays small.
   private pitchSamples: { t: number; midi: number }[] = [];
@@ -1311,6 +1487,7 @@ export class ListeningEngine {
     options: {
       polyphonic?: boolean;
       touchReject?: boolean;
+      meterHint?: MeterHint | null;
       // Frame scheduler, injectable so a saved recording can be
       // replayed frame by frame offline (replay.ts) instead of
       // in real time. Defaults to the browser's animation frame.
@@ -1320,6 +1497,7 @@ export class ListeningEngine {
   ) {
     this.polyphonic = options.polyphonic ?? true;
     this.touchReject = options.touchReject ?? true;
+    this.meterHint = options.meterHint ?? null;
     this.requestFrame =
       options.requestFrame ?? ((cb) => requestAnimationFrame(cb));
     this.cancelFrame =
@@ -1369,11 +1547,17 @@ export class ListeningEngine {
     const trimmed = med != null ? intervals.filter((g) => g <= med * 2) : intervals;
     const bandTotal = this.bandLow + this.bandMid + this.bandHigh;
     const noteEvents = this.noteEventsBetween(first ?? 0, now);
-    const pulse = pulseFromNotes(noteEvents, this.history);
+    const pulse = pulseFromNotes(noteEvents, this.rmsTrail);
     const usePulse = pulse.times.length >= 9;
     const tempoBpm =
       (usePulse ? tempoFromOnsets(pulse.times) : null) ??
       tempoFromOnsets(this.onsetTimes);
+    const meter = usePulse
+      ? estimateMeter(pulse.times, pulse.peaks, tempoBpm, this.meterHint)
+      : estimateMeter(this.onsetTimes, this.onsetPeaks, tempoBpm, this.meterHint);
+    const scoreNotes = noteEvents
+      .slice(-SCORE_NOTE_LIMIT)
+      .map((n) => ({ midi: n.midi, start: n.start, dur: n.dur }));
 
     return {
       durationSec: Math.min(durationSec, 60 * 60 * 3),
@@ -1388,10 +1572,9 @@ export class ListeningEngine {
       dynamicsCv: coefficientOfVariation(usePulse ? pulse.peaks : this.onsetPeaks),
       firstSoundDelaySec: Math.min(first ?? 0, 60 * 60),
       pitchContour: describeContour(noteEvents),
-      notes: noteEvents.slice(-SCORE_NOTE_LIMIT).map((n) => ({ midi: n.midi, start: n.start, dur: n.dur })),
-      meter: usePulse
-        ? estimateMeter(pulse.times, pulse.peaks, tempoBpm)
-        : estimateMeter(this.onsetTimes, this.onsetPeaks, tempoBpm),
+      notes: scoreNotes,
+      meter,
+      retakes: detectRetakes(scoreNotes, tempoBpm, meter),
     };
   }
 
@@ -1455,11 +1638,17 @@ export class ListeningEngine {
     const firstSoundDelaySec = Math.max(0, first - this.segmentStartAt);
     const noteEvents = earlyNotes;
     const pitchContour = describeContour(noteEvents);
-    const pulse = pulseFromNotes(noteEvents, this.history);
+    const pulse = pulseFromNotes(noteEvents, this.rmsTrail);
     const usePulse = pulse.times.length >= 9;
     const tempoBpm =
       (usePulse ? tempoFromOnsets(pulse.times) : null) ??
       tempoFromOnsets(segOnsets);
+    const meter = usePulse
+      ? estimateMeter(pulse.times, pulse.peaks, tempoBpm, this.meterHint)
+      : estimateMeter(segOnsets, peaks, tempoBpm, this.meterHint);
+    const scoreNotes = noteEvents
+      .slice(-SCORE_NOTE_LIMIT)
+      .map((n) => ({ midi: n.midi, start: n.start, dur: n.dur }));
 
     // Advance the segment boundary; listening itself never pauses.
     this.segmentStartAt = this.now();
@@ -1481,10 +1670,9 @@ export class ListeningEngine {
       dynamicsCv: coefficientOfVariation(usePulse ? pulse.peaks : peaks),
       firstSoundDelaySec: Math.min(firstSoundDelaySec, 60 * 60),
       pitchContour,
-      notes: noteEvents.slice(-SCORE_NOTE_LIMIT).map((n) => ({ midi: n.midi, start: n.start, dur: n.dur })),
-      meter: usePulse
-        ? estimateMeter(pulse.times, pulse.peaks, tempoBpm)
-        : estimateMeter(segOnsets, peaks, tempoBpm),
+      notes: scoreNotes,
+      meter,
+      retakes: detectRetakes(scoreNotes, tempoBpm, meter),
     };
   }
 
@@ -1994,6 +2182,20 @@ export class ListeningEngine {
     // a long session does not accumulate points nobody will draw.
     while (this.history.length > 0 && (this.history[0]?.t ?? t) < t - 45) {
       this.history.shift();
+    }
+    // The loudness trail, unlike the display history, covers the
+    // whole session: tempo and meter accents are read from it,
+    // and a phase measured from a mid-piece window is no phase
+    // at all. Peak-held at ~20Hz so an attack's loudness just
+    // after a note start is still there to be read.
+    this.rmsTrailPeak = Math.max(
+      this.rmsTrailPeak,
+      noiseDominated ? effectiveRms : rms,
+    );
+    if (t - this.rmsTrailLastAt >= 0.05) {
+      this.rmsTrail.push({ t, rms: this.rmsTrailPeak });
+      this.rmsTrailPeak = 0;
+      this.rmsTrailLastAt = t;
     }
 
     if (t - this.lastUpdateAt > 0.1) {

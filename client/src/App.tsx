@@ -7,13 +7,15 @@ import { api, type ApiResponse } from "./api";
 import {
 DEMO_DURATION_SEC,
 ListeningEngine,
+estimatePhaseFromNotes,
 playDemo,
 type FeatureSummary,
 type ListenEvent,
 type LiveState,
+type MeterHint,
 } from "./audio";
 import { GrandStaff } from "./GrandStaff";
-import { quantizeNotes } from "./notation";
+import { quantizeNotes, splitScoreSegments } from "./notation";
 import { analyzeRecordingUrl, type ReplayResult } from "./replay";
 import { summarizeMeasures } from "../../server/src/measures";
 
@@ -24,6 +26,9 @@ type Phase = "idle" | "requesting" | "listening" | "thinking" | "feedback" | "mi
 type Session = ApiResponse<typeof api, "listSessions">["sessions"][number];
 type Feedback = ApiResponse<typeof api, "finishSession">["feedback"];
 type Recording = ApiResponse<typeof api, "listRecordings">["recordings"][number];
+type SongMeter = NonNullable<
+  ApiResponse<typeof api, "listSessions">["songs"][number]["meter"]
+>;
 type ShareState = "idle" | "sending" | "sent" | "error";
 // Debug recording lifecycle, shown on screen whenever it is not idle
 // so it is always clear whether the microphone audio is being kept.
@@ -181,7 +186,10 @@ export function App() {
     saved: boolean;
     sessionId: number | null;
     measureSummary: string | null;
+    memo: string | null;
   } | null>(null);
+  const [correctionBusy, setCorrectionBusy] = useState(false);
+  const [correctionNotice, setCorrectionNotice] = useState<string | null>(null);
   const [pendingFeatures, setPendingFeatures] = useState<{
     features: FeatureSummary;
     source: "mic" | "demo";
@@ -229,6 +237,69 @@ export function App() {
       queryClient.invalidateQueries({ queryKey: ["recordings"] }),
     ]);
   }, [queryClient]);
+
+  const songsRef = useRef(songs);
+  songsRef.current = songs;
+  // A taught meter correction applies to the song's past
+  // sessions too. The correction panel does that when the
+  // player teaches it in the app; this covers a correction
+  // recorded another way (the player said 「この曲は2/2だ」 in
+  // chat) — on load, past sessions of a corrected song that
+  // have not been re-derived yet are re-analysed from their
+  // debug recordings and updated once. After that their meter
+  // is marked corrected with a re-derived summary, so this
+  // never runs for them again.
+  const autoRepairRef = useRef<Set<number>>(new Set());
+  useEffect(() => {
+    if (!sessionsQuery.data || !recordingsQuery.data) return;
+    const taughtByMemo = new Map(
+      songs.filter((song) => song.meter).map((song) => [song.memo, song.meter]),
+    );
+    if (taughtByMemo.size === 0) return;
+    const pending = sessions.filter((session) => {
+      if (!session.memo || !taughtByMemo.has(session.memo)) return false;
+      if (autoRepairRef.current.has(session.id)) return false;
+      const rederived =
+        session.meter?.corrected &&
+        (session.measureSummary?.includes("教えてもらった拍子") ?? false);
+      if (rederived) return false;
+      // Without a recording there is nothing to re-derive from;
+      // once the corrected meter is recorded, leave it alone.
+      const hasRecording = recordings.some(
+        (entry) => entry.sessionId === session.id,
+      );
+      if (!hasRecording && session.meter?.corrected) return false;
+      return true;
+    });
+    if (pending.length === 0) return;
+    for (const session of pending) autoRepairRef.current.add(session.id);
+    void (async () => {
+      let repaired = 0;
+      for (const session of pending) {
+        const taught = session.memo ? taughtByMemo.get(session.memo) : null;
+        if (!taught) continue;
+        const recording =
+          recordings.find((entry) => entry.sessionId === session.id) ?? null;
+        try {
+          await applyCorrectionToPastSession(
+            session,
+            recording,
+            {
+              beatsPerBar: taught.beatsPerBar,
+              beatUnit: taught.beatUnit,
+              label: taught.label,
+            },
+            taught.pickupBeats,
+          );
+          repaired += 1;
+        } catch {
+          // Leave it for the correction panel in the records tab.
+        }
+      }
+      if (repaired > 0) await invalidate();
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionsQuery.data, recordingsQuery.data]);
 
   const modeRef = useRef(mode);
   modeRef.current = mode;
@@ -317,7 +388,9 @@ export function App() {
         saved: data.saved,
         sessionId: data.session?.id ?? null,
         measureSummary: data.measureSummary,
+        memo: memoRef.current.trim() ? memoRef.current.trim() : null,
       });
+      setCorrectionNotice(null);
       setPendingFeatures(null);
       chatShare.reset();
       setPhase("feedback");
@@ -619,6 +692,21 @@ export function App() {
           {
             polyphonic: source === "demo" || modeRef.current !== "voice",
             touchReject: source === "demo" || modeRef.current !== "band",
+            // A meter taught for this song is the reading from
+            // the start, not something to re-estimate away.
+            meterHint: ((): MeterHint | null => {
+              const title = memoRef.current.trim();
+              const taught = title
+                ? songsRef.current.find((song) => song.memo === title)?.meter
+                : null;
+              return taught
+                ? {
+                    beatsPerBar: taught.beatsPerBar,
+                    beatUnit: taught.beatUnit,
+                    pickupBeats: taught.pickupBeats,
+                  }
+                : null;
+            })(),
           },
         );
         engineRef.current = engine;
@@ -709,15 +797,110 @@ export function App() {
   const staffCaption =
     phase === "feedback" && result
       ? quantized && result.features.tempoBpm != null
-        ? `楽譜は推定テンポ BPM ${Math.round(result.features.tempoBpm)} の拍に合わせて書いた目安だよ。${
-            quantized.beatsPerBar != null
-              ? result.features.meter && result.features.meter.confidence >= 0.6
-                ? `拍子記号と小節線は ${quantized.beatsPerBar}/4 拍子の推定。`
-                : `拍子の手がかりは弱かったので、よくある ${quantized.beatsPerBar}/4 として区切って書いた目安だよ。`
-              : "拍子を読み取れなかったので、小節線は書いていないよ。"
-          }${quantized.beatsPerBar != null ? "小節番号は譜表の上に書いてあるよ（最初の完全な小節が第1小節で、弱起には番号を付けていないよ）。" : ""}音がない側の譜表にも休符を書いてあるよ。薄い色の線は検出した音の高さそのままだよ。横にスクロールして全体を辿れるよ。`
+        ? `楽譜は推定テンポ（4分音符で BPM ${Math.round(result.features.tempoBpm)}${result.features.meter?.beatUnit === 2 ? `、2分音符の拍では約 ${Math.round(result.features.tempoBpm / 2)}` : ""}）の拍に合わせて書いた目安だよ。${
+            quantized.beatsPerBar != null && result.features.meter
+              ? result.features.meter.corrected
+                ? `拍子記号と小節線は、教えてもらった ${meterLabelOf(result.features.meter)} 拍子で書いたよ。`
+                : result.features.meter.confidence >= 0.6
+                  ? `拍子記号と小節線は ${meterLabelOf(result.features.meter)} 拍子の推定。違っていたら下で直せるよ。`
+                  : `拍子の手がかりは弱かったので、よくある ${meterLabelOf(result.features.meter)} として区切って書いた目安だよ。違っていたら下で直せるよ。`
+              : "拍子を読み取れなかったので、小節線は書いていないよ。下で拍子を教えてもらえれば、その拍子で書き直すよ。"
+          }${quantized.beatsPerBar != null ? "小節番号は譜表の上に書いてあるよ（最初の完全な小節が第1小節で、弱起には番号を付けていないよ）。" : ""}${result.features.retakes.length > 0 ? "弾き直しの区切りごとに大譜表を分けて、戻った先の小節番号で書いてあるよ。" : ""}音がない側の譜表にも休符を書いてあるよ。薄い色の線は検出した音の高さそのままだよ。横にスクロールして全体を辿れるよ。`
         : "テンポを推定できなかったので、音符の重ね表示はしていないよ。横にスクロールして全体を辿れるよ。"
       : null;
+
+  // The player teaches us the meter: re-notate this result under
+  // it, regenerate the words from the corrected counting, keep
+  // the correction for the song, and — when asked — apply it to
+  // past sessions of the same song by re-analysing their debug
+  // recordings. Sessions without a recording get the corrected
+  // meter recorded; their old summary is not rewritten from
+  // nothing, and the notice says so.
+  const applyMeterCorrection = useCallback(
+    async (
+      choice: MeterChoice,
+      pickupBeats: number | null,
+      applyToPast: boolean,
+    ) => {
+      if (!result || correctionBusy) return;
+      setCorrectionBusy(true);
+      setCorrectionNotice(null);
+      try {
+        const corrected = correctedFeatures(result.features, choice, pickupBeats);
+        if (result.sessionId == null) {
+          // Demo: re-notate locally; nothing is saved.
+          const summary = summarizeMeasures({
+            notes: corrected.notes,
+            tempoBpm: corrected.tempoBpm,
+            meter: corrected.meter,
+            retakes: corrected.retakes,
+          });
+          setResult({
+            ...result,
+            features: corrected,
+            measureSummary: summary?.text ?? result.measureSummary,
+          });
+          setCorrectionNotice(
+            `${choice.label} 拍子で記譜し直したよ（デモなので記録には残らないよ）。`,
+          );
+          return;
+        }
+        const data = await api.applyMeterCorrection({
+          sessionId: result.sessionId,
+          memo: result.memo,
+          meter: {
+            beatsPerBar: choice.beatsPerBar,
+            beatUnit: choice.beatUnit,
+            pickupBeats,
+            phase: corrected.meter?.phase ?? null,
+          },
+          features: corrected,
+        });
+        if (!data.ok) throw new Error(data.error ?? "correction failed");
+        setResult({
+          ...result,
+          features: corrected,
+          feedback: data.feedback ?? result.feedback,
+          measureSummary: data.measureSummary ?? result.measureSummary,
+        });
+        let pastNote = "";
+        if (applyToPast && result.memo) {
+          const past = sessions.filter(
+            (session) =>
+              session.memo === result.memo && session.id !== result.sessionId,
+          );
+          let rederived = 0;
+          let recordedOnly = 0;
+          for (const session of past) {
+            const recording =
+              recordings.find((entry) => entry.sessionId === session.id) ?? null;
+            try {
+              const done = await applyCorrectionToPastSession(
+                session,
+                recording,
+                choice,
+                pickupBeats,
+              );
+              if (done) rederived += 1;
+              else recordedOnly += 1;
+            } catch {
+              recordedOnly += 1;
+            }
+          }
+          if (past.length > 0) {
+            pastNote = `過去の同じ曲${past.length}件にも適用したよ（録音から記譜し直せたのが${rederived}件${recordedOnly > 0 ? `、録音がない${recordedOnly}件は拍子の記録だけ更新したよ` : ""}）。`;
+          }
+        }
+        setCorrectionNotice(
+          `${choice.label} 拍子で記譜し直して、小節数と声かけも更新したよ。${result.memo ? `「${result.memo}」の拍子として覚えたから、次回もその拍子で読むね。` : ""}${pastNote}`,
+        );
+        await invalidate();
+      } finally {
+        setCorrectionBusy(false);
+      }
+    },
+    [result, correctionBusy, sessions, recordings, invalidate],
+  );
 
   // Every slot on the practice screen has a fixed height and only its
   // contents swap, so starting, verbalizing, or finishing never moves
@@ -975,6 +1158,7 @@ export function App() {
                             <span className="shrink-0 text-xs text-[var(--dim)]">
                               {MODE_LABEL[song.mode]}
                               {song.count > 1 ? `・${song.count}回` : ""}
+                              {song.meter ? `・${song.meter.label}拍子` : ""}
                             </span>
                           </button>
                         );
@@ -1044,24 +1228,32 @@ export function App() {
                 </p>
               </section>
 
-              <GrandStaff
-                staffGapSteps={0}
-                live={barLive}
-                active={phase === "listening"}
-                compact={phase === "feedback"}
-                quantized={quantized}
-                caption={staffCaption}
-                noteLabel={phase === "listening" ? (live?.noteLabel ?? null) : null}
-                placeholder={
-                  phase === "listening"
-                    ? mode === "voice"
-                      ? "声を出すと、音の高さが流れていくよ"
-                      : "弾き始めると、音の高さが流れていくよ"
-                    : null
-                }
-              >
-                {barOverlay}
-              </GrandStaff>
+              {phase === "feedback" && result && result.features.retakes.length > 0 ? (
+                <ScoreSegments
+                  features={result.features}
+                  history={barLive?.history ?? []}
+                  caption={staffCaption}
+                />
+              ) : (
+                <GrandStaff
+                  staffGapSteps={0}
+                  live={barLive}
+                  active={phase === "listening"}
+                  compact={phase === "feedback"}
+                  quantized={quantized}
+                  caption={staffCaption}
+                  noteLabel={phase === "listening" ? (live?.noteLabel ?? null) : null}
+                  placeholder={
+                    phase === "listening"
+                      ? mode === "voice"
+                        ? "声を出すと、音の高さが流れていくよ"
+                        : "弾き始めると、音の高さが流れていくよ"
+                      : null
+                  }
+                >
+                  {barOverlay}
+                </GrandStaff>
+              )}
 
               {phase === "feedback" && result ? (
                 <section className="mt-3 flex w-full max-w-md flex-col rounded-3xl bg-[var(--surface)] px-5 py-4">
@@ -1082,6 +1274,22 @@ export function App() {
                       {result.measureSummary}
                     </p>
                   )}
+                  <MeterCorrectionPanel
+                    currentMeter={result.features.meter}
+                    memo={result.memo}
+                    pastCount={
+                      result.memo
+                        ? sessions.filter(
+                            (session) =>
+                              session.memo === result.memo &&
+                              session.id !== result.sessionId,
+                          ).length
+                        : 0
+                    }
+                    busy={correctionBusy}
+                    notice={correctionNotice}
+                    onApply={applyMeterCorrection}
+                  />
                   <p className="font-voice leading-relaxed">{result.feedback.heard}</p>
                   <div className="mt-2 rounded-2xl bg-[var(--accent-soft)] px-4 py-2">
                     <p className="text-xs font-medium tracking-wide text-[var(--dim)]">次の一手</p>
@@ -1394,6 +1602,14 @@ export function App() {
                         (recording) => recording.sessionId === session.id,
                       ) ?? null
                     }
+                    allSessions={sessions}
+                    allRecordings={recordings}
+                    songMeter={
+                      session.memo
+                        ? (songs.find((song) => song.memo === session.memo)
+                            ?.meter ?? null)
+                        : null
+                    }
                     onChanged={invalidate}
                   />
                 ))}
@@ -1463,6 +1679,370 @@ export function App() {
   );
 }
 
+// --- Meter correction （拍子の補正） and retake score segments ---
+
+export interface MeterChoice {
+  beatsPerBar: number;
+  beatUnit: 2 | 4;
+  label: string;
+}
+
+const METER_OPTIONS: MeterChoice[] = [
+  { beatsPerBar: 4, beatUnit: 2, label: "2/2" },
+  { beatsPerBar: 4, beatUnit: 4, label: "4/4" },
+  { beatsPerBar: 3, beatUnit: 4, label: "3/4" },
+  { beatsPerBar: 2, beatUnit: 4, label: "2/4" },
+];
+
+function meterLabelOf(meter: NonNullable<FeatureSummary["meter"]>): string {
+  const numerator = Math.round((meter.beatsPerBar * (meter.beatUnit ?? 4)) / 4);
+  return `${numerator}/${meter.beatUnit ?? 4}`;
+}
+
+/**
+ * The same performance re-read under a taught meter: signature
+ * from the player, phase from the taught pickup when given,
+ * else kept when the bar length is unchanged (2/2 and 4/4 share
+ * barlines), else read from where the notes' weight falls.
+ */
+function correctedFeatures(
+  features: FeatureSummary,
+  choice: MeterChoice,
+  pickupBeats: number | null,
+): FeatureSummary {
+  const phase =
+    pickupBeats != null
+      ? (choice.beatsPerBar - (pickupBeats % choice.beatsPerBar)) %
+        choice.beatsPerBar
+      : features.meter && features.meter.beatsPerBar === choice.beatsPerBar
+        ? features.meter.phase
+        : estimatePhaseFromNotes(features.notes, features.tempoBpm, choice.beatsPerBar);
+  return {
+    ...features,
+    meter: {
+      beatsPerBar: choice.beatsPerBar,
+      beatUnit: choice.beatUnit,
+      confidence: 0.95,
+      phase,
+      corrected: true,
+    },
+  };
+}
+
+/**
+ * Apply a taught meter to one past session: re-analyse its debug
+ * recording when there is one so measures and words are
+ * re-derived, otherwise record the corrected meter alone.
+ * Returns whether the counting was re-derived.
+ */
+async function applyCorrectionToPastSession(
+  session: Session,
+  recording: Recording | null,
+  choice: MeterChoice,
+  pickupBeats: number | null,
+): Promise<boolean> {
+  if (recording) {
+    const analysis = await analyzeRecordingUrl(recording.url, {
+      polyphonic: session.mode !== "voice",
+      touchReject: session.mode !== "band",
+    });
+    const features = correctedFeatures(analysis.features, choice, pickupBeats);
+    const data = await api.applyMeterCorrection({
+      sessionId: session.id,
+      memo: session.memo,
+      meter: {
+        beatsPerBar: choice.beatsPerBar,
+        beatUnit: choice.beatUnit,
+        pickupBeats,
+        phase: features.meter?.phase ?? null,
+      },
+      features,
+    });
+    return data.rederived;
+  }
+  await api.applyMeterCorrection({
+    sessionId: session.id,
+    memo: session.memo,
+    meter: {
+      beatsPerBar: choice.beatsPerBar,
+      beatUnit: choice.beatUnit,
+      pickupBeats,
+      phase: null,
+    },
+    features: null,
+  });
+  return false;
+}
+
+/**
+ * 「この曲は2/2だ」と教えてもらう場所. The estimate is shown for
+ * what it is; picking the real meter re-notates under it, and
+ * the correction is remembered for the song.
+ */
+function MeterCorrectionPanel({
+  currentMeter,
+  memo,
+  pastCount,
+  busy,
+  notice,
+  onApply,
+}: {
+  currentMeter: FeatureSummary["meter"];
+  memo: string | null;
+  pastCount: number;
+  busy: boolean;
+  notice: string | null;
+  onApply: (
+    choice: MeterChoice,
+    pickupBeats: number | null,
+    applyToPast: boolean,
+  ) => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [choice, setChoice] = useState<MeterChoice>(
+    () =>
+      METER_OPTIONS.find(
+        (option) =>
+          currentMeter &&
+          option.beatsPerBar === currentMeter.beatsPerBar &&
+          option.beatUnit === (currentMeter.beatUnit ?? 4),
+      ) ??
+      METER_OPTIONS[0] ?? { beatsPerBar: 4, beatUnit: 2, label: "2/2" },
+  );
+  const [pickup, setPickup] = useState<number | null>(null);
+  const [applyToPast, setApplyToPast] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  if (!open) {
+    return (
+      <div className="mt-3">
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          className="min-h-11 rounded-full bg-[var(--surface-2)] px-5 text-sm text-[var(--text)]"
+        >
+          {currentMeter?.corrected
+            ? `拍子は ${meterLabelOf(currentMeter)} で覚えてるよ（直す）`
+            : "拍子が違っていたら教えて"}
+        </button>
+        {notice && (
+          <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]" aria-live="polite">
+            {notice}
+          </p>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className="mt-3 rounded-2xl bg-[var(--surface-2)] px-4 py-3">
+      <p className="text-sm font-medium">この曲の拍子を教えて</p>
+      <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
+        {currentMeter
+          ? currentMeter.corrected
+            ? `今は教えてもらった ${meterLabelOf(currentMeter)} 拍子で書いてるよ。`
+            : `今は ${meterLabelOf(currentMeter)} 拍子の推定で書いてるよ。`
+          : "今は拍子を読み取れていないよ。"}
+        教えてもらった拍子で記譜し直して、小節数も声かけも更新するね。
+        {memo ? `「${memo}」の拍子として覚えて、次回もその拍子で読むよ。` : ""}
+      </p>
+      <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="拍子の選択">
+        {METER_OPTIONS.map((option) => (
+          <button
+            key={option.label}
+            type="button"
+            aria-pressed={choice.label === option.label}
+            onClick={() => {
+              setChoice(option);
+              setPickup((value) =>
+                value != null && value >= option.beatsPerBar ? null : value,
+              );
+            }}
+            className={`min-h-11 rounded-full px-5 text-base font-medium ${
+              choice.label === option.label
+                ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                : "bg-[var(--surface)] text-[var(--dim)]"
+            }`}
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
+      <p className="mt-3 text-sm text-[var(--dim)]">冒頭の弱起（任意）</p>
+      <div className="mt-1 flex flex-wrap gap-2" role="group" aria-label="弱起の長さ">
+        <button
+          type="button"
+          aria-pressed={pickup === null}
+          onClick={() => setPickup(null)}
+          className={`min-h-11 rounded-full px-4 text-sm ${
+            pickup === null
+              ? "bg-[var(--accent)] font-medium text-[var(--on-accent)]"
+              : "bg-[var(--surface)] text-[var(--dim)]"
+          }`}
+        >
+          自動で読む
+        </button>
+        {Array.from({ length: choice.beatsPerBar }, (_, beats) => (
+          <button
+            key={beats}
+            type="button"
+            aria-pressed={pickup === beats}
+            onClick={() => setPickup(beats)}
+            className={`min-h-11 rounded-full px-4 text-sm ${
+              pickup === beats
+                ? "bg-[var(--accent)] font-medium text-[var(--on-accent)]"
+                : "bg-[var(--surface)] text-[var(--dim)]"
+            }`}
+          >
+            {beats === 0 ? "弱起なし" : `弱起${beats}拍`}
+          </button>
+        ))}
+      </div>
+      {memo && pastCount > 0 && (
+        <label className="mt-3 flex min-h-11 items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={applyToPast}
+            onChange={(event) => setApplyToPast(event.target.checked)}
+            className="h-5 w-5"
+          />
+          同じ曲の過去の記録（{pastCount}件）にも適用する
+        </label>
+      )}
+      {error && (
+        <p role="alert" className="mt-2 text-sm text-red-600 dark:text-red-400">
+          {error}
+        </p>
+      )}
+      {notice && (
+        <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]" aria-live="polite">
+          {notice}
+        </p>
+      )}
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => {
+            setError(null);
+            void onApply(choice, pickup, applyToPast)
+              .then(() => setOpen(false))
+              .catch(() =>
+                setError("拍子の補正を保存できなかった。もう一度試してみて。"),
+              );
+          }}
+          className="min-h-11 rounded-full bg-[var(--accent)] px-6 font-medium text-[var(--on-accent)] disabled:opacity-60"
+        >
+          {busy ? "記譜し直してる…" : `${choice.label} で記譜し直す`}
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => setOpen(false)}
+          className="min-h-11 rounded-full bg-[var(--surface)] px-5 text-sm text-[var(--dim)] disabled:opacity-60"
+        >
+          やめる
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The written score, one grand staff per take. A retake
+ * （弾き直し） starts a new staff under the bar numbers it
+ * returned to, with a heading saying where the player went
+ * back to — the overlap is drawn again, not counted on.
+ */
+function ScoreSegments({
+  features,
+  history,
+  caption,
+}: {
+  features: FeatureSummary;
+  history: LiveState["history"];
+  caption: string | null;
+}) {
+  const segments = useMemo(() => splitScoreSegments(features), [features]);
+  return (
+    <div className="flex w-full flex-col items-center">
+      {segments.map((segment, index) => {
+        const startSec = segment.retake?.atSec ?? -Infinity;
+        const endSec = segments[index + 1]?.retake?.atSec ?? Infinity;
+        const segmentHistory = history.filter(
+          (point) => point.t >= startSec - 0.05 && point.t < endSec,
+        );
+        const live: LiveState = {
+          elapsedSec: features.durationSec,
+          level: 0,
+          sounding: false,
+          onsetCount: features.onsetCount,
+          pauseCount: 0,
+          noteLabel: null,
+          midi: null,
+          midis: [],
+          history: segmentHistory,
+          segmentSec: 0,
+          segmentOnsetCount: 0,
+          silenceSec: 0,
+        };
+        const overlapBars = segment.retake
+          ? Math.round(
+              (segment.retake.overlapBeats /
+                (features.meter?.beatsPerBar ?? 4)) *
+                10,
+            ) / 10
+          : 0;
+        return (
+          <div key={index} className="flex w-full flex-col items-center">
+            {segments.length > 1 && (
+              <p className="mt-3 w-full max-w-md px-1 text-sm font-medium">
+                {segment.retake
+                  ? `${index + 1}つ目の捉え直し：第${segment.firstBarNumber}小節あたりへ戻って弾き直し（重なり約${overlapBars}小節${segment.retake.connected ? "、重なった部分を越えてつながった" : ""}）`
+                  : `1つ目の捉え直し：第${segment.firstBarNumber}小節から`}
+              </p>
+            )}
+            <SegmentStaff
+              features={segment.features}
+              live={live}
+              barNumberOffset={segment.barNumberOffset}
+              caption={index === segments.length - 1 ? caption : null}
+            />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function SegmentStaff({
+  features,
+  live,
+  barNumberOffset,
+  caption,
+}: {
+  features: FeatureSummary;
+  live: LiveState;
+  barNumberOffset: number;
+  caption: string | null;
+}) {
+  const quantized = useMemo(
+    () => quantizeNotes(features, { barNumberOffset }),
+    [features, barNumberOffset],
+  );
+  return (
+    <GrandStaff
+      staffGapSteps={0}
+      live={live}
+      active={false}
+      compact
+      quantized={quantized}
+      caption={caption}
+      noteLabel={null}
+      placeholder={null}
+    />
+  );
+}
+
 // Playback / download / delete for one debug recording, plus
 // re-analysis: the recording is replayed through the listening
 // engine on-device and its written score (bar numbers included)
@@ -1472,10 +2052,23 @@ export function App() {
 function RecordingControls({
   recording,
   mode,
+  sessionMeter,
+  taughtMeter,
   onChanged,
 }: {
   recording: Recording;
   mode?: Mode;
+  // The session's stored meter; when it is the player's
+  // correction, re-analysis is written under it, not under a
+  // fresh estimate that would undo the teaching.
+  sessionMeter?: Session["meter"];
+  // The meter taught for the song itself. It wins over the
+  // session's stored meter: a session saved before the
+  // teaching (or not yet re-derived by the on-load repair)
+  // would otherwise be re-analysed under a fresh estimate —
+  // the score showed 4/4 while its own caption said the
+  // taught 2/2.
+  taughtMeter?: SongMeter | null;
   onChanged: () => Promise<unknown>;
 }) {
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -1500,6 +2093,35 @@ function RecordingControls({
         },
         setAnalyzeProgress,
       );
+      if (taughtMeter) {
+        const estimated = result.features.meter;
+        result.features = {
+          ...result.features,
+          meter: {
+            beatsPerBar: taughtMeter.beatsPerBar,
+            beatUnit: taughtMeter.beatUnit,
+            confidence: 0.95,
+            phase:
+              taughtMeter.pickupBeats != null
+                ? (taughtMeter.beatsPerBar -
+                    (taughtMeter.pickupBeats % taughtMeter.beatsPerBar)) %
+                  taughtMeter.beatsPerBar
+                : (estimated?.phase ?? 0) % taughtMeter.beatsPerBar,
+            corrected: true,
+          },
+        };
+      } else if (sessionMeter?.corrected) {
+        result.features = {
+          ...result.features,
+          meter: {
+            beatsPerBar: sessionMeter.beatsPerBar,
+            beatUnit: sessionMeter.beatUnit,
+            confidence: 0.95,
+            phase: sessionMeter.phase,
+            corrected: true,
+          },
+        };
+      }
       setAnalysis(result);
       // A session saved before measure summaries existed gains
       // one from this re-analysis, so its record and any chat
@@ -1537,6 +2159,7 @@ function RecordingControls({
             notes: analysis.features.notes,
             tempoBpm: analysis.features.tempoBpm,
             meter: analysis.features.meter,
+            retakes: analysis.features.retakes,
           })
         : null,
     [analysis],
@@ -1654,23 +2277,24 @@ function RecordingControls({
               {filledSummary ?? analysisSummary?.text}
             </p>
           )}
-          <GrandStaff
-            staffGapSteps={0}
-            live={analysisLive}
-            active={false}
-            compact
-            quantized={analysisQuantized}
+          <ScoreSegments
+            features={analysis.features}
+            history={analysisLive?.history ?? []}
             caption={
               analysisQuantized && analysis.features.tempoBpm != null
-                ? `楽譜は推定テンポ BPM ${Math.round(analysis.features.tempoBpm)} の拍に合わせて書いた目安だよ。${
+                ? `楽譜は推定テンポ（4分音符で BPM ${Math.round(analysis.features.tempoBpm)}）の拍に合わせて書いた目安だよ。${
+                    analysis.features.meter
+                      ? analysis.features.meter.corrected
+                        ? `拍子は教えてもらった ${meterLabelOf(analysis.features.meter)} 拍子で書いたよ。`
+                        : `拍子は ${meterLabelOf(analysis.features.meter)} 拍子の推定だよ。`
+                      : "拍子を読み取れなかったので、小節線は書いていないよ。"
+                  }${
                     analysisQuantized.beatsPerBar != null
                       ? `小節番号は譜表の上に書いてあるよ（最初の完全な小節が第1小節で、弱起には番号を付けていないよ）。`
-                      : "拍子を読み取れなかったので、小節線は書いていないよ。"
-                  }横にスクロールして全体を辿れるよ。`
+                      : ""
+                  }${analysis.features.retakes.length > 0 ? "弾き直しの区切りごとに大譜表を分けてあるよ。" : ""}横にスクロールして全体を辿れるよ。`
                 : "テンポを推定できなかったので、音符の重ね表示はしていないよ。"
             }
-            noteLabel={null}
-            placeholder={null}
           />
           {analysis.features.pitchContour && (
             <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">
@@ -1687,10 +2311,17 @@ function RecordingControls({
 function SessionCard({
   session,
   recording,
+  allSessions,
+  allRecordings,
+  songMeter,
   onChanged,
 }: {
   session: Session;
   recording: Recording | null;
+  allSessions: Session[];
+  allRecordings: Recording[];
+  // A meter the player taught us for this song, if any.
+  songMeter: SongMeter | null;
   onChanged: () => Promise<unknown>;
 }) {
   const [editing, setEditing] = useState(false);
@@ -1700,6 +2331,64 @@ function SessionCard({
   const chatShare = useChatShare();
   const shareState = chatShare.state;
   const shareError = chatShare.error;
+  const [correctionBusy, setCorrectionBusy] = useState(false);
+  const [correctionNotice, setCorrectionNotice] = useState<string | null>(null);
+
+  const applyCorrection = async (
+    choice: MeterChoice,
+    pickupBeats: number | null,
+    applyToPast: boolean,
+  ) => {
+    setCorrectionBusy(true);
+    setCorrectionNotice(null);
+    try {
+      const rederived = await applyCorrectionToPastSession(
+        session,
+        recording,
+        choice,
+        pickupBeats,
+      );
+      let pastNote = "";
+      if (applyToPast && session.memo) {
+        const past = allSessions.filter(
+          (entry) => entry.memo === session.memo && entry.id !== session.id,
+        );
+        let done = 0;
+        let recordedOnly = 0;
+        for (const entry of past) {
+          const entryRecording =
+            allRecordings.find((item) => item.sessionId === entry.id) ?? null;
+          try {
+            if (
+              await applyCorrectionToPastSession(
+                entry,
+                entryRecording,
+                choice,
+                pickupBeats,
+              )
+            ) {
+              done += 1;
+            } else {
+              recordedOnly += 1;
+            }
+          } catch {
+            recordedOnly += 1;
+          }
+        }
+        if (past.length > 0) {
+          pastNote = `同じ曲の他の記録${past.length}件にも適用したよ（記譜し直せたのが${done}件${recordedOnly > 0 ? `、録音がない${recordedOnly}件は拍子の記録だけ更新したよ` : ""}）。`;
+        }
+      }
+      setCorrectionNotice(
+        rederived
+          ? `${choice.label} 拍子で記譜し直して、小節数と声かけも更新したよ。${pastNote}`
+          : `${choice.label} 拍子として記録したよ。録音がないので、この記録の小節数は書き直せていないよ。${pastNote}`,
+      );
+      await onChanged();
+    } finally {
+      setCorrectionBusy(false);
+    }
+  };
 
   const updateMemo = useMutation({
     mutationFn: (memo: string) => api.updateMemo({ id: session.id, memo }),
@@ -1735,6 +2424,11 @@ function SessionCard({
         <span className="text-[var(--dim)]">{MODE_LABEL[session.mode]}</span>
         <span className="text-[var(--dim)]">{formatDuration(session.durationSec)}</span>
         {session.memo && !editing && <span className="text-[var(--accent)]">{session.memo}</span>}
+        {session.meter && (
+          <span className="text-[var(--dim)]">
+            {session.meter.label}拍子{session.meter.corrected ? "（教えてもらった拍子）" : ""}
+          </span>
+        )}
       </div>
 
       {session.pitchContour && (
@@ -1759,9 +2453,40 @@ function SessionCard({
           <p className="text-xs font-medium tracking-wide text-[var(--dim)]">
             デバッグ録音（この練習の音）
           </p>
-          <RecordingControls recording={recording} mode={session.mode} onChanged={onChanged} />
+          <RecordingControls
+            recording={recording}
+            mode={session.mode}
+            sessionMeter={session.meter}
+            taughtMeter={songMeter}
+            onChanged={onChanged}
+          />
         </div>
       )}
+
+      <MeterCorrectionPanel
+        currentMeter={
+          session.meter
+            ? {
+                beatsPerBar: session.meter.beatsPerBar,
+                beatUnit: session.meter.beatUnit,
+                confidence: session.meter.confidence,
+                phase: session.meter.phase,
+                corrected: session.meter.corrected,
+              }
+            : null
+        }
+        memo={session.memo}
+        pastCount={
+          session.memo
+            ? allSessions.filter(
+                (entry) => entry.memo === session.memo && entry.id !== session.id,
+              ).length
+            : 0
+        }
+        busy={correctionBusy}
+        notice={correctionNotice}
+        onApply={applyCorrection}
+      />
 
       {editing ? (
         <form

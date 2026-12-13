@@ -15,7 +15,11 @@ buildCoachPrompt,
 fallbackFeedback,
 type PreviousPractice,
 } from "./coaching";
-import { summarizeMeasures } from "./measures";
+import {
+  meterLabel,
+  summarizeMeasures,
+  type MeasureMeter,
+} from "./measures";
 import {
 confirmChatShare as confirmShareAttempt,
 resolveShareStatus,
@@ -57,12 +61,32 @@ const featuresSchema = z.object({
     .default([]),
   meter: z
     .object({
+      // Quarter-note units per bar (4 for both 4/4 and 2/2).
       beatsPerBar: z.number().int().min(2).max(12),
+      // Time-signature denominator: 2 for 2/2, 4 otherwise.
+      beatUnit: z.union([z.literal(2), z.literal(4)]).default(4),
       confidence: z.number().min(0).max(1),
       phase: z.number().int().min(0).max(11).default(0),
+      corrected: z.boolean().default(false),
     })
     .nullable()
     .default(null),
+  // 弾き直し (retakes) detected on-device; the counting and the
+  // words re-anchor at them instead of treating them as breaks.
+  retakes: z
+    .array(
+      z.object({
+        atSec: z.number().min(0).max(60 * 60 * 3),
+        backToSec: z.number().min(0).max(60 * 60 * 3),
+        atBeat: z.number().min(0).max(100000),
+        backToBeat: z.number().min(0).max(100000),
+        overlapBeats: z.number().min(0).max(10000),
+        gapBeats: z.number().min(0).max(10000),
+        connected: z.boolean(),
+      }),
+    )
+    .max(8)
+    .default([]),
 });
 
 type Features = z.infer<typeof featuresSchema>;
@@ -90,6 +114,16 @@ const sessionShape = z.object({
   tempoBpm: z.number().nullable(),
   pitchContour: z.string().nullable(),
   measureSummary: z.string().nullable(),
+  meter: z
+    .object({
+      beatsPerBar: z.number(),
+      beatUnit: z.union([z.literal(2), z.literal(4)]),
+      phase: z.number(),
+      confidence: z.number(),
+      corrected: z.boolean(),
+      label: z.string(),
+    })
+    .nullable(),
   heard: z.string(),
   nextStep: z.string(),
   closing: z.string(),
@@ -111,6 +145,22 @@ function toSession(row: typeof schema.sessions.$inferSelect) {
     tempoBpm: row.tempoBpm,
     pitchContour: row.pitchContour,
     measureSummary: row.measureSummary,
+    meter:
+      row.meterBeatsPerBar != null
+        ? {
+            beatsPerBar: row.meterBeatsPerBar,
+            beatUnit: (row.meterBeatUnit === 2 ? 2 : 4) as 2 | 4,
+            phase: row.meterPhase ?? 0,
+            confidence: row.meterConfidence ?? 0,
+            corrected: row.meterCorrected ?? false,
+            label: meterLabel({
+              beatsPerBar: row.meterBeatsPerBar,
+              beatUnit: row.meterBeatUnit === 2 ? 2 : 4,
+              confidence: row.meterConfidence ?? 0,
+              phase: row.meterPhase ?? 0,
+            }),
+          }
+        : null,
     heard: row.heard,
     nextStep: row.nextStep,
     closing: row.closing,
@@ -139,6 +189,7 @@ async function coach(
       notes: f.notes,
       tempoBpm: f.tempoBpm,
       meter: f.meter,
+      retakes: f.retakes,
     }),
   };
   try {
@@ -164,6 +215,73 @@ function toPrevious(
     longestStretchSec: row.longestStretchSec,
     nextStep: row.nextStep,
     sameSong,
+  };
+}
+
+// A meter the player taught us for one song. Once known it is
+// the reading for that song — estimation alone read 「小さな
+// 世界」 as 4/4 once and 3/4 the next time before the player
+// said 「この曲は2/2だ」 — so finish/verbalize look it up by
+// title and let it override the estimate's signature. The phase
+// stays the performance's own unless a pickup length was taught.
+interface SongMeterCorrection {
+  beatsPerBar: number;
+  beatUnit: 2 | 4;
+  pickupBeats: number | null;
+}
+
+async function songMeterCorrection(
+  ctx: Ctx,
+  memo: string | null,
+): Promise<SongMeterCorrection | null> {
+  if (!memo) return null;
+  const db = ctx.db<typeof schema>();
+  const [row] = await db
+    .select()
+    .from(schema.songMeters)
+    .where(eq(schema.songMeters.memo, memo))
+    .limit(1);
+  if (!row) return null;
+  return {
+    beatsPerBar: row.beatsPerBar,
+    beatUnit: row.beatUnit === 2 ? 2 : 4,
+    pickupBeats: row.pickupBeats,
+  };
+}
+
+function applyCorrection(
+  features: Features,
+  correction: SongMeterCorrection | null,
+): Features {
+  if (!correction) return features;
+  const estimated = features.meter;
+  const phase =
+    correction.pickupBeats != null
+      ? (correction.beatsPerBar -
+          (correction.pickupBeats % correction.beatsPerBar)) %
+        correction.beatsPerBar
+      : estimated && estimated.beatsPerBar === correction.beatsPerBar
+        ? estimated.phase
+        : (estimated?.phase ?? 0) % correction.beatsPerBar;
+  return {
+    ...features,
+    meter: {
+      beatsPerBar: correction.beatsPerBar,
+      beatUnit: correction.beatUnit,
+      confidence: 0.95,
+      phase,
+      corrected: true,
+    },
+  };
+}
+
+function meterColumns(meter: MeasureMeter | null) {
+  return {
+    meterBeatsPerBar: meter?.beatsPerBar ?? null,
+    meterBeatUnit: meter ? (meter.beatUnit ?? 4) : null,
+    meterPhase: meter?.phase ?? null,
+    meterConfidence: meter?.confidence ?? null,
+    meterCorrected: meter?.corrected ?? null,
   };
 }
 
@@ -225,6 +343,16 @@ export const Actions = {
           mode: modeSchema,
           count: z.number(),
           lastAt: z.string(),
+          // A meter the player taught us for this song, used as
+          // the reading next time it is practiced.
+          meter: z
+            .object({
+              beatsPerBar: z.number(),
+              beatUnit: z.union([z.literal(2), z.literal(4)]),
+              pickupBeats: z.number().nullable(),
+              label: z.string(),
+            })
+            .nullable(),
         }),
       ),
     }),
@@ -239,7 +367,22 @@ export const Actions = {
         .select()
         .from(schema.sessions)
         .orderBy(desc(schema.sessions.id));
-      const songs: { memo: string; mode: Mode; count: number; lastAt: string }[] = [];
+      const corrections = await db.select().from(schema.songMeters);
+      const correctionByMemo = new Map(
+        corrections.map((row) => [row.memo, row]),
+      );
+      const songs: {
+        memo: string;
+        mode: Mode;
+        count: number;
+        lastAt: string;
+        meter: {
+          beatsPerBar: number;
+          beatUnit: 2 | 4;
+          pickupBeats: number | null;
+          label: string;
+        } | null;
+      }[] = [];
       for (const row of all) {
         const memo = row.memo?.trim();
         if (!memo) continue;
@@ -247,11 +390,25 @@ export const Actions = {
         if (existing) {
           existing.count += 1;
         } else {
+          const correction = correctionByMemo.get(memo);
           songs.push({
             memo,
             mode: row.mode,
             count: 1,
             lastAt: row.createdAt.toISOString(),
+            meter: correction
+              ? {
+                  beatsPerBar: correction.beatsPerBar,
+                  beatUnit: correction.beatUnit === 2 ? 2 : 4,
+                  pickupBeats: correction.pickupBeats,
+                  label: meterLabel({
+                    beatsPerBar: correction.beatsPerBar,
+                    beatUnit: correction.beatUnit === 2 ? 2 : 4,
+                    confidence: 0.95,
+                    phase: 0,
+                  }),
+                }
+              : null,
           });
         }
       }
@@ -288,7 +445,11 @@ export const Actions = {
             sameSong: false,
           }
         : null;
-      const feedback = await coach(ctx, args.mode, memo, args.features, previous, true);
+      const features = applyCorrection(
+        args.features,
+        await songMeterCorrection(ctx, memo),
+      );
+      const feedback = await coach(ctx, args.mode, memo, features, previous, true);
       return { feedback };
     },
   }),
@@ -337,7 +498,11 @@ export const Actions = {
         if (latest) previous = toPrevious(latest, false);
       }
 
-      const feedback = await coach(ctx, args.mode, memo, args.features, previous);
+      const features = applyCorrection(
+        args.features,
+        await songMeterCorrection(ctx, memo),
+      );
+      const feedback = await coach(ctx, args.mode, memo, features, previous);
 
       if (args.source === "demo") {
         return {
@@ -346,14 +511,15 @@ export const Actions = {
           session: null,
           measureSummary:
             summarizeMeasures({
-              notes: args.features.notes,
-              tempoBpm: args.features.tempoBpm,
-              meter: args.features.meter,
+              notes: features.notes,
+              tempoBpm: features.tempoBpm,
+              meter: features.meter,
+              retakes: features.retakes,
             })?.text ?? null,
         };
       }
 
-      const f = args.features;
+      const f = features;
       const [inserted] = await db
         .insert(schema.sessions)
         .values({
@@ -373,8 +539,10 @@ export const Actions = {
               notes: f.notes,
               tempoBpm: f.tempoBpm,
               meter: f.meter,
+              retakes: f.retakes,
             })?.text ?? null,
           intervalCv: f.intervalCv,
+          ...meterColumns(f.meter),
           heard: feedback.heard,
           nextStep: feedback.nextStep,
           closing: feedback.closing,
@@ -563,7 +731,7 @@ export const Actions = {
   // little from the original.
   fillMeasureSummary: defineAction({
     description:
-      "Counts measure landmarks from a re-analysed recording summary and fills them into a past session that has none yet.",
+      "Counts measure landmarks from a re-analysed recording summary and fills them into a past session that has none yet; a taught meter correction for the song overrides the estimate and refreshes the summary.",
     request: z.object({
       id: z.number().int().positive(),
       features: featuresSchema,
@@ -581,21 +749,221 @@ export const Actions = {
         .where(eq(schema.sessions.id, args.id))
         .limit(1);
       if (!row) return { ok: false, measureSummary: null, updated: false };
-      if (row.measureSummary) {
+      const correction = await songMeterCorrection(ctx, row.memo);
+      if (row.measureSummary && !correction) {
         return { ok: true, measureSummary: row.measureSummary, updated: false };
       }
+      const features = applyCorrection(args.features, correction);
       const summary = summarizeMeasures({
-        notes: args.features.notes,
-        tempoBpm: args.features.tempoBpm,
-        meter: args.features.meter,
+        notes: features.notes,
+        tempoBpm: features.tempoBpm,
+        meter: features.meter,
+        retakes: features.retakes,
       });
       if (!summary) return { ok: true, measureSummary: null, updated: false };
       await db
         .update(schema.sessions)
-        .set({ measureSummary: summary.text })
+        .set({
+          measureSummary: summary.text,
+          ...meterColumns(features.meter),
+        })
         .where(eq(schema.sessions.id, args.id));
       ctx.invalidateQueries();
       return { ok: true, measureSummary: summary.text, updated: true };
+    },
+  }),
+
+  // The player teaches us the meter (「この曲は2/2だ」). The
+  // correction is kept for the song, applied to this session's
+  // counting and words right away — measure total, the
+  // mountain's bar, and the coaching material all re-derived
+  // under the taught meter — and the client applies it to past
+  // sessions of the same song by re-analysing their debug
+  // recordings and calling this for each. A session without
+  // features at hand (no recording to re-analyse) still gets
+  // the corrected meter recorded; its old summary text is left
+  // untouched rather than rewritten from nothing.
+  applyMeterCorrection: defineAction({
+    description:
+      "Records a player-taught meter correction for a song, re-counts one session's measures under it, and regenerates its coaching words from the corrected notation.",
+    request: z.object({
+      sessionId: z.number().int().positive().nullable().default(null),
+      memo: z.string().trim().max(120).nullable().default(null),
+      meter: z.object({
+        // Quarter-note units per bar: 4 for 2/2 and 4/4, 3 for
+        // 3/4, 2 for 2/4.
+        beatsPerBar: z.number().int().min(2).max(4),
+        beatUnit: z.union([z.literal(2), z.literal(4)]),
+        // Taught pickup length in quarter units; null reads the
+        // phase from the performance.
+        pickupBeats: z.number().int().min(0).max(3).nullable().default(null),
+        // Phase read on-device from this performance's accents,
+        // when the client has them; otherwise estimated here
+        // from the notes' weight on downbeats is not possible
+        // without the notes, so features carry their own meter.
+        phase: z.number().int().min(0).max(3).nullable().default(null),
+      }),
+      features: featuresSchema.nullable().default(null),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      feedback: feedbackSchema.nullable(),
+      measureSummary: z.string().nullable(),
+      session: sessionShape.nullable(),
+      // True when measures/words were re-derived; false when
+      // only the corrected meter was recorded (no features).
+      rederived: z.boolean(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const memo = args.memo?.trim() ? args.memo.trim() : null;
+      // 2/2 is the only half-note-beat meter offered; a beatUnit
+      // of 2 with any other bar length is not a signature we
+      // write, so it is read as the quarter-beat meter of that
+      // length rather than stored as nonsense.
+      const beatUnit: 2 | 4 =
+        args.meter.beatUnit === 2 && args.meter.beatsPerBar === 4 ? 2 : 4;
+      const correction: SongMeterCorrection = {
+        beatsPerBar: args.meter.beatsPerBar,
+        beatUnit,
+        pickupBeats: args.meter.pickupBeats,
+      };
+      if (memo) {
+        const existing = await songMeterCorrection(ctx, memo);
+        if (existing) {
+          await db
+            .update(schema.songMeters)
+            .set({
+              beatsPerBar: correction.beatsPerBar,
+              beatUnit: correction.beatUnit,
+              pickupBeats: correction.pickupBeats,
+              updatedAt: new Date(),
+            })
+            .where(eq(schema.songMeters.memo, memo));
+        } else {
+          await db.insert(schema.songMeters).values({
+            memo,
+            beatsPerBar: correction.beatsPerBar,
+            beatUnit: correction.beatUnit,
+            pickupBeats: correction.pickupBeats,
+          });
+        }
+      }
+
+      if (args.sessionId == null) {
+        ctx.invalidateQueries();
+        return {
+          ok: true,
+          feedback: null,
+          measureSummary: null,
+          session: null,
+          rederived: false,
+          error: null,
+        };
+      }
+      const [row] = await db
+        .select()
+        .from(schema.sessions)
+        .where(eq(schema.sessions.id, args.sessionId))
+        .limit(1);
+      if (!row) {
+        return {
+          ok: false,
+          feedback: null,
+          measureSummary: null,
+          session: null,
+          rederived: false,
+          error: "その記録が見つからなかった。",
+        };
+      }
+
+      if (!args.features) {
+        const phase =
+          correction.pickupBeats != null
+            ? (correction.beatsPerBar -
+                (correction.pickupBeats % correction.beatsPerBar)) %
+              correction.beatsPerBar
+            : (args.meter.phase ?? row.meterPhase ?? 0) %
+              correction.beatsPerBar;
+        const [updated] = await db
+          .update(schema.sessions)
+          .set(
+            meterColumns({
+              beatsPerBar: correction.beatsPerBar,
+              beatUnit: correction.beatUnit,
+              confidence: 0.95,
+              phase,
+              corrected: true,
+            }),
+          )
+          .where(eq(schema.sessions.id, args.sessionId))
+          .returning();
+        ctx.invalidateQueries();
+        return {
+          ok: true,
+          feedback: null,
+          measureSummary: updated?.measureSummary ?? null,
+          session: updated ? toSession(updated) : null,
+          rederived: false,
+          error: null,
+        };
+      }
+
+      // The client may already have read the phase from this
+      // performance's accents under the corrected bar length;
+      // prefer it over the estimate's phase when no pickup was
+      // taught.
+      const withPhase: Features =
+        args.meter.phase != null && args.features.meter
+          ? {
+              ...args.features,
+              meter: { ...args.features.meter, phase: args.meter.phase },
+            }
+          : args.features;
+      const features = applyCorrection(withPhase, correction);
+      const summary = summarizeMeasures({
+        notes: features.notes,
+        tempoBpm: features.tempoBpm,
+        meter: features.meter,
+        retakes: features.retakes,
+      });
+
+      // Previous session of the same song, excluding this one,
+      // so the regenerated words keep their comparison honest.
+      let previous: PreviousPractice | null = null;
+      if (row.memo) {
+        const sameSong = await db
+          .select()
+          .from(schema.sessions)
+          .where(eq(schema.sessions.memo, row.memo))
+          .orderBy(desc(schema.sessions.id));
+        const prevRow = sameSong.find((entry) => entry.id !== row.id);
+        if (prevRow) previous = toPrevious(prevRow, true);
+      }
+      const feedback = await coach(ctx, row.mode, row.memo, features, previous);
+      const [updated] = await db
+        .update(schema.sessions)
+        .set({
+          measureSummary: summary?.text ?? row.measureSummary,
+          tempoBpm: features.tempoBpm ?? row.tempoBpm,
+          pitchContour: features.pitchContour ?? row.pitchContour,
+          ...meterColumns(features.meter),
+          heard: feedback.heard,
+          nextStep: feedback.nextStep,
+          closing: feedback.closing,
+        })
+        .where(eq(schema.sessions.id, args.sessionId))
+        .returning();
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        feedback,
+        measureSummary: updated?.measureSummary ?? null,
+        session: updated ? toSession(updated) : null,
+        rederived: true,
+        error: null,
+      };
     },
   }),
 

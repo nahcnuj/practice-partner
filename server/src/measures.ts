@@ -33,15 +33,94 @@ export interface MeasureNote {
 }
 
 export interface MeasureMeter {
+  /**
+   * Quarter-note units per bar — the length of the bar on the
+   * beat grid everything is quantized to. 2/2 and 4/4 both span
+   * four quarter units; they differ in the beat unit below, not
+   * in where the barlines fall. (「小さな世界」は2/2で、4/4と
+   * 推定しても小節線の位置は同じだったが、拍子の捉え方が
+   * 違った。3/4と推定した回は小節線自体がずれていた。)
+   */
   beatsPerBar: number;
+  /**
+   * Denominator of the time signature: 4 for 2/4・3/4・4/4,
+   * 2 for 2/2 (two half-note beats). Absent means 4, for
+   * readings stored before 2/2 was a candidate.
+   */
+  beatUnit?: 2 | 4;
   confidence: number;
-  /** Beat position of the first note inside its bar (0 = downbeat). */
+  /** Quarter-unit position of the first note inside its bar (0 = downbeat). */
   phase: number;
+  /** True when the player told us this meter (a correction), not an estimate. */
+  corrected?: boolean;
+}
+
+/** Numerator of the written time signature (2 for 2/2, 4 for 4/4). */
+export function meterNumerator(meter: MeasureMeter): number {
+  return Math.round((meter.beatsPerBar * (meter.beatUnit ?? 4)) / 4);
+}
+
+/** "2/2", "3/4", … — the time signature as written. */
+export function meterLabel(meter: MeasureMeter): string {
+  return `${meterNumerator(meter)}/${meter.beatUnit ?? 4}`;
+}
+
+/**
+ * One 弾き直し (retake): the player got stuck, went back a little,
+ * and replayed from there, overlapping what they had just played.
+ * That is this player's natural practice shape, not a failure —
+ * the overlap is welcome, and the reading re-anchors there: the
+ * replayed stretch keeps the bar numbers it had the first time,
+ * instead of the count marching on past the end of the piece.
+ * Detected in retakes.ts; the shape lives here with the meter so
+ * client, server, and tests share one definition.
+ */
+export interface Retake {
+  /** Seconds from the session start where the replay begins. */
+  atSec: number;
+  /** Seconds from the session start of the earlier place returned to. */
+  backToSec: number;
+  /** Beat-grid position (quarter units from the first note) of the replay. */
+  atBeat: number;
+  /** Beat-grid position of the place returned to. */
+  backToBeat: number;
+  /** Quarter units replayed over ground already covered. */
+  overlapBeats: number;
+  /** Silence / hesitation before the replay, in quarter units. */
+  gapBeats: number;
+  /** True when the replay carried past where the first pass stopped. */
+  connected: boolean;
+}
+
+/**
+ * Map a beat-grid position to its musical position: after a
+ * retake, the same bars are being played again, so the musical
+ * position jumps back by the overlap instead of advancing.
+ * Retakes apply in time order; a later retake's backToBeat is
+ * itself read through the earlier ones.
+ */
+export function musicalBeat(beatPos: number, retakes: Retake[]): number {
+  let offset = 0;
+  for (const retake of retakes) {
+    if (beatPos < retake.atBeat) break;
+    offset = musicalBeat(retake.backToBeat, retakes.filter((r) => r.atBeat < retake.atBeat)) - retake.atBeat;
+  }
+  return beatPos + offset;
 }
 
 export interface MeasureSummary {
   beatsPerBar: number;
+  /** Written time signature, e.g. "2/2". */
+  meterLabel: string;
+  beatUnit: 2 | 4;
+  /** True when the meter is the player's correction, not an estimate. */
+  corrected: boolean;
   confidence: number;
+  /**
+   * Retakes re-anchored in this counting, each named by the bar
+   * returned to. Empty when the playing never went back.
+   */
+  retakes: { fromBar: number; overlapBars: number; connected: boolean }[];
   /** Beats of pickup before the first downbeat (0 = starts on it). */
   pickupBeats: number;
   /** Number of the last complete bar (第totalBars小節まで). */
@@ -146,8 +225,11 @@ export function summarizeMeasures(input: {
   notes: MeasureNote[];
   tempoBpm: number | null;
   meter: MeasureMeter | null;
+  /** Retakes to re-anchor the counting at (see Retake). */
+  retakes?: Retake[];
 }): MeasureSummary | null {
   const { tempoBpm, meter } = input;
+  const retakes = input.retakes ?? [];
   if (tempoBpm == null || tempoBpm <= 0 || meter == null) return null;
   const notes = [...input.notes].sort(
     (a, b) => a.start - b.start || a.midi - b.midi,
@@ -159,11 +241,14 @@ export function summarizeMeasures(input: {
   const bpb = meter.beatsPerBar;
   const downbeat = firstDownbeatBeat(meter);
   const beatOf = (note: MeasureNote) => (note.start - origin) / beatSec;
+  // Bars are counted in musical position: a replayed stretch
+  // keeps its first-pass bar numbers (see musicalBeat).
+  const musicalBeatOf = (note: MeasureNote) => musicalBeat(beatOf(note), retakes);
   const barOf = (note: MeasureNote) =>
-    barNumberAtBeat(beatOf(note), bpb, downbeat);
+    barNumberAtBeat(musicalBeatOf(note), bpb, downbeat);
 
   const lastEndBeat = Math.max(
-    ...notes.map((note) => beatOf(note) + note.dur / beatSec),
+    ...notes.map((note) => musicalBeatOf(note) + note.dur / beatSec),
   );
   const totalBars = Math.max(
     1,
@@ -198,11 +283,44 @@ export function summarizeMeasures(input: {
   const latePeak = peakIn(Math.floor(totalBars / 2) + 1);
 
   const pickupBeats = downbeat;
+  const beatUnit = meter.beatUnit ?? 4;
+  // Pickup length in the meter's own beats: in 2/2 a pickup of
+  // two quarter units is one half-note beat, and saying 「2拍」
+  // there would name the wrong beat.
+  const pickupInBeats = pickupBeats / (4 / beatUnit);
+  const pickupText =
+    pickupBeats > 0
+      ? `、冒頭は${
+          Number.isInteger(pickupInBeats)
+            ? `${pickupInBeats}拍`
+            : `4分音符${pickupBeats}つ分`
+        }の弱起で第1小節はその次の小節`
+      : "";
+  const retakeSummaries = retakes.map((retake) => ({
+    fromBar: Math.max(
+      1,
+      barNumberAtBeat(
+        musicalBeat(retake.backToBeat, retakes.filter((r) => r.atBeat < retake.atBeat)),
+        bpb,
+        downbeat,
+      ),
+    ),
+    overlapBars: Math.round((retake.overlapBeats / bpb) * 10) / 10,
+    connected: retake.connected,
+  }));
   const parts: string[] = [
-    `記譜の推定では全${totalBars}小節（${bpb}/4拍子${
-      pickupBeats > 0 ? `、冒頭は${pickupBeats}拍の弱起で第1小節はその次の小節` : ""
-    }）。`,
+    `${meter.corrected ? "教えてもらった拍子で記譜し直すと" : "記譜の推定では"}全${totalBars}小節（${meterLabel(meter)}拍子${pickupText}）。`,
   ];
+  for (const retake of retakeSummaries) {
+    // A retake is the practice working as intended: name where
+    // the player went back to and whether the replay joined up,
+    // never as a mistake or a break.
+    parts.push(
+      retake.connected
+        ? `途中で第${retake.fromBar}小節あたりへ戻って弾き直し、重なった部分を越えてつながった（弾き直しの小節番号は戻った先の番号で数えている）。`
+        : `途中で第${retake.fromBar}小節あたりへ戻って弾き直した（弾き直しの小節番号は戻った先の番号で数えている）。`,
+    );
+  }
   if (latePeak && totalBars >= 4) {
     parts.push(
       `高いほうへ上がる山は第${latePeak.bar}小節あたり（その小節の一番高い音は近似で${measureNoteName(latePeak.midi)}あたり）で、最後は第${totalBars}小節。`,
@@ -215,7 +333,11 @@ export function summarizeMeasures(input: {
 
   return {
     beatsPerBar: bpb,
+    meterLabel: meterLabel(meter),
+    beatUnit,
+    corrected: meter.corrected ?? false,
     confidence: meter.confidence,
+    retakes: retakeSummaries,
     pickupBeats,
     totalBars,
     barTops,
