@@ -7,9 +7,12 @@ bun test tests/
 ```
 
 (or `bun run test`). The only external tool needed is `ffmpeg`,
-used to decode the recorded fixtures; CI installs it. No package
-installation is needed: the tests import the app's own
-`client/src/audio.ts` directly.
+used to decode the recorded fixtures; CI installs it. The tests
+import the app's own `client/src/audio.ts` and
+`client/src/notation.ts` directly — neither imports React or any
+package — so they run the same with or without `node_modules`.
+CI still runs `bun ci` first, so the locked dependency versions
+are what is installed when the tests run.
 
 ## How the replay works
 

@@ -1,0 +1,506 @@
+// Notation rules for the feedback score: detected notes quantized
+// onto the estimated beat grid and written as notation.
+//
+// This module is deliberately free of React and of any package
+// import — it only reads the FeatureSummary type from audio.ts —
+// so the regression tests in tests/ can import quantizeNotes
+// directly in CI, where the Muse space SDK (a local file:
+// dependency of the app) is not available. GrandStaff.tsx draws
+// what this module decides; the engraving (spacing, glyphs,
+// stems, beams, ties as drawn) stays there.
+//
+// Standing rule (user, 2026-12-13): whenever the score component
+// changes — this file included — a professional-pianist reviewer
+// must look at rendered screenshots before the change ships.
+// See AGENTS.md.
+
+import type { FeatureSummary } from "./audio";
+
+// Feedback score: the detected notes quantized onto the estimated beat
+// grid and written as notation — proper note values (dotted notes,
+// ties across barlines and across the half-bar in 4/4), rests in the
+// gaps, beamed eighths, accidentals, and, when a meter was estimated,
+// a time signature and barlines. Everything here is an estimate; the
+// caption says so, and a meter is only written when the accent
+// pattern supported one (see estimateMeter in audio.ts). The raw
+// pitch trace stays underneath, pale and thick — up to about
+// two-thirds of a staff space. The trace is the raw detected
+// pitch, so it runs continuously wherever the sound continued,
+// including under augmentation dots; the dots are drawn over it
+// afterwards and stay readable because the trace is pale.
+export type StaffKind = "treble" | "bass";
+
+export interface NotationNote {
+  midi: number;
+  staff: StaffKind;
+  start: number; // session-relative seconds
+  beatPos: number; // beats from the first note
+  durBeats: number; // a single written value: 0.25, 0.5, 0.75, 1, 1.5, 2, 3, or 4
+  // Where the detection actually sat, in beats, before snapping:
+  // the raw pitch trace is warped through these anchors so a
+  // recorded sound starts under its own notehead instead of at
+  // its raw, slightly early-or-late, time-proportional place.
+  rawBeatPos: number;
+  rawDurBeats: number;
+  tieFromPrev: boolean;
+  tieToNext: boolean;
+}
+export interface NotationRest {
+  staff: StaffKind;
+  start: number;
+  beatPos: number;
+  durBeats: number;
+  wholeBar: boolean;
+}
+export interface QuantizedOverlay {
+  notes: NotationNote[];
+  rests: NotationRest[];
+  beatSec: number;
+  origin: number;
+  beatsPerBar: number | null;
+  // Layout grouping even when no meter was estimated (4-beat groups,
+  // but no barlines or time signature are drawn then).
+  layoutBeatsPerBar: number;
+  // Beat position of the first downbeat (0 when the first note is the
+  // downbeat, >0 for a pickup). Barlines sit every beatsPerBar from
+  // there. Meaningless when beatsPerBar is null.
+  firstDownbeatBeat: number;
+  endBeat: number;
+}
+
+// Written notation for the feedback screen, following ordinary score
+// conventions for a grand staff:
+//  - each note belongs to one staff (middle C and above: treble,
+//    below: bass), and BOTH staves are filled for the whole span —
+//    wherever a staff has no note, it has rests, including whole-bar
+//    rests in empty bars;
+//  - a note that fills a whole 4/4 bar is one whole note, never two
+//    tied half notes; ties are only for values that cross a barline
+//    or cannot be written as a single value at that position;
+//  - dotted values only where they do not hide a beat that notation
+//    keeps visible (no dotted quarter starting on beat 2 of 4/4,
+//    no half note starting on beat 2 or 4 of 4/4, and so on);
+//  - rests show the beats: a two-beat (half) rest only on beat 1
+//    or 3 of a confirmed 4/4, and a whole-bar rest only in a
+//    confirmed meter; with no meter estimated (no barlines drawn)
+//    a long silence is quarter rests, one per beat, never a half
+//    or whole rest implying a bar that was not established.
+export function quantizeNotes(features: FeatureSummary): QuantizedOverlay | null {
+  if (features.tempoBpm == null || features.notes.length < 2) return null;
+  const beatSec = 60 / features.tempoBpm;
+  const first = features.notes[0];
+  if (!first) return null;
+  const origin = first.start;
+  const beatsPerBar =
+    features.meter && features.meter.confidence >= 0.6 ? features.meter.beatsPerBar : null;
+  const layoutBeatsPerBar = beatsPerBar ?? 4;
+  const phase = features.meter?.phase ?? 0;
+  const firstDownbeatBeat =
+    beatsPerBar != null ? (beatsPerBar - (phase % beatsPerBar)) % beatsPerBar : 0;
+
+  const posInBar = (beatPos: number): number =>
+    (((beatPos - firstDownbeatBeat) % layoutBeatsPerBar) + layoutBeatsPerBar) %
+    layoutBeatsPerBar;
+  const isIntegerBeat = (beatPos: number) => Math.abs(beatPos - Math.round(beatPos)) < 1e-6;
+
+  // Split points inside (start, end): barlines only. The half-bar of
+  // 4/4 is handled by the value rules below, not by splitting — the
+  // old half-bar split is what turned a whole-bar note into two tied
+  // half notes.
+  const splitPoints = (start: number, end: number): number[] => {
+    const points: number[] = [];
+    for (let bar = firstDownbeatBeat; bar < end; bar += layoutBeatsPerBar) {
+      if (bar > start && bar < end) points.push(bar);
+    }
+    return points;
+  };
+
+  // Decompose one segment (already split at barlines) into written
+  // values, largest first, each only where notation allows it at
+  // that position in the bar.
+  const decompose = (start: number, end: number, forRest: boolean): number[] => {
+    const values: number[] = [];
+    let pos = start;
+    while (end - pos > 1e-6) {
+      const remaining = end - pos;
+      const inBar = posInBar(pos);
+      const onBeat = isIntegerBeat(pos);
+      const onHalfBeat = Math.abs(pos * 2 - Math.round(pos * 2)) < 1e-6;
+      let value: number;
+      if (forRest) {
+        // Rests keep the beats visible: a two-beat (half) rest only
+        // on beat 1 or 3 of a confirmed 4/4 — it means "half the
+        // bar", so when no meter was estimated and no barlines are
+        // drawn it would claim a bar that is not there; a long
+        // silence is then written as quarter rests, one per beat.
+        // (The whole-bar rest in addRests is likewise gated on a
+        // confirmed meter.) A dotted-eighth rest only on a beat,
+        // and below the beat only eighth and sixteenth rests.
+        if (remaining >= 2 && beatsPerBar === 4 && inBar % 2 === 0 && onBeat) {
+          value = 2;
+        } else if (remaining >= 1 && onBeat) {
+          value = 1;
+        } else if (remaining >= 0.75 && onBeat) {
+          value = 0.75;
+        } else if (remaining >= 0.5 && onHalfBeat) {
+          value = 0.5;
+        } else {
+          value = 0.25;
+        }
+      } else if (remaining >= 4 && layoutBeatsPerBar === 4 && inBar === 0) {
+        value = 4; // whole note filling the bar — not half + half tied
+      } else if (remaining >= 3 && layoutBeatsPerBar >= 3 && inBar === 0) {
+        value = 3; // dotted half (the whole bar in 3/4)
+      } else if (
+        remaining >= 2 &&
+        onBeat &&
+        (layoutBeatsPerBar === 4
+          ? inBar % 2 === 0
+          : layoutBeatsPerBar === 3
+            ? inBar <= 1
+            : inBar === 0)
+      ) {
+        value = 2;
+      } else if (
+        remaining >= 1.5 &&
+        onBeat &&
+        !(layoutBeatsPerBar === 4 && inBar === 1) &&
+        !(layoutBeatsPerBar === 3 && inBar === 1)
+      ) {
+        value = 1.5;
+      } else if (remaining >= 1 && onBeat) {
+        value = 1;
+      } else if (remaining >= 0.75 && onBeat) {
+        // Dotted eighth on the beat, its sixteenth completing the
+        // beat — written as one value, not eighth tied to sixteenth.
+        value = 0.75;
+      } else if (remaining >= 0.5 && onHalfBeat) {
+        // Off the beat, an eighth up to the next beat first: a
+        // quarter starting on the second half of a beat would hide
+        // the beat it crosses.
+        value = 0.5;
+      } else {
+        value = 0.25;
+      }
+      value = Math.min(value, remaining);
+      values.push(value);
+      pos += value;
+    }
+    return values;
+  };
+
+  // Snap starts and durations to the quarter-beat (sixteenth) grid,
+  // so sixteenth-note figures and dotted-eighth + sixteenth pairs
+  // are written as played; a note never sounds past the next
+  // note's start in this single-voice writing. The snap leans
+  // toward the half-beat grid: a start only lands on a sixteenth
+  // position (.25/.75) when the detection is actually close to
+  // one, because onset stamps lag the attack a little and a plain
+  // quarter-beat snap turned that lag into sixteenth rests before
+  // ordinary quarter notes.
+  const snapBeat = (beats: number): number => {
+    const quarter = Math.round(beats * 4) / 4;
+    const onSixteenth = Math.abs(quarter * 2 - Math.round(quarter * 2)) > 1e-6;
+    if (onSixteenth && Math.abs(beats - quarter) > 0.09) {
+      return Math.round(beats * 2) / 2;
+    }
+    return quarter;
+  };
+  const snappedStarts = features.notes.map((note) =>
+    snapBeat((note.start - origin) / beatSec),
+  );
+  const snappedAll = features.notes.map((note, i) => {
+    const startBeats = snappedStarts[i] ?? 0;
+    const staff: StaffKind = note.midi >= 60 ? "treble" : "bass";
+    // A note rings until the next note in its OWN staff: a bass
+    // note held under a moving right hand keeps its length, and
+    // chord tones starting together share the cap. Capping by the
+    // next note in either staff (the old single-line rule) cut
+    // every left-hand note to the right hand's next beat.
+    let nextStart: number | null = null;
+    features.notes.forEach((other, j) => {
+      if (j === i) return;
+      const otherStaff: StaffKind = other.midi >= 60 ? "treble" : "bass";
+      if (otherStaff !== staff) return;
+      const otherStart = snappedStarts[j] ?? 0;
+      if (otherStart > startBeats + 1e-6 && (nextStart == null || otherStart < nextStart)) {
+        nextStart = otherStart;
+      }
+    });
+    const rawDurBeats = note.dur / beatSec;
+    let durBeats: number;
+    if (nextStart != null && nextStart - startBeats <= rawDurBeats * 2 + 1e-6) {
+      // Filled up to the next note in the staff: the gap itself
+      // is the written value, on the sixteenth grid.
+      durBeats = Math.max(0.25, nextStart - startBeats);
+    } else {
+      // A decay-measured length (a bass note's ring, the last
+      // note of a phrase) snaps to the nearest ordinary written
+      // value instead of landing on a tied quarter-plus-sixteenth
+      // that nobody played.
+      // No dotted values here: a dotted length that is really
+      // played is capped by the next start above and written
+      // exactly; a decay tail alone cannot tell a dotted
+      // quarter from a quarter that rang a little long.
+      const values = [0.25, 0.5, 1, 2, 4, 8];
+      durBeats = values.reduce((best, value) =>
+        Math.abs(Math.log(value / Math.max(0.1, rawDurBeats))) <
+        Math.abs(Math.log(best / Math.max(0.1, rawDurBeats)))
+          ? value
+          : best,
+      );
+      if (nextStart != null) durBeats = Math.min(durBeats, nextStart - startBeats);
+      durBeats = Math.max(0.25, durBeats);
+    }
+    return {
+      midi: note.midi,
+      staff,
+      startBeats,
+      durBeats,
+      rawStartBeats: (note.start - origin) / beatSec,
+      rawDurBeats,
+    };
+  });
+  // The same pitch detected twice on the same beat of the same
+  // staff is one written note; keep the longer. Different pitches
+  // on the same beat are a chord and all stay.
+  const snapped: typeof snappedAll = [];
+  for (const note of snappedAll) {
+    const clash = snapped.find(
+      (other) =>
+        other.staff === note.staff &&
+        other.startBeats === note.startBeats &&
+        other.midi === note.midi,
+    );
+    if (clash) {
+      if (note.durBeats > clash.durBeats) {
+        clash.durBeats = note.durBeats;
+        clash.rawStartBeats = note.rawStartBeats;
+        clash.rawDurBeats = note.rawDurBeats;
+      }
+    } else {
+      snapped.push({ ...note });
+    }
+  }
+  // Chord tones share one written length: their decay-measured
+  // durations differ by interference between partials, not by
+  // how they were played, and a chord written as a quarter, an
+  // eighth, and a dotted eighth at once is unreadable.
+  for (const note of snapped) {
+    const chord = snapped.filter(
+      (other) => other.staff === note.staff && other.startBeats === note.startBeats,
+    );
+    if (chord.length > 1) {
+      note.durBeats = Math.max(...chord.map((other) => other.durBeats));
+    }
+  }
+  // A note still ringing a sixteenth past a barline is decay, not a
+  // tied sixteenth in the next bar: end it at the barline instead of
+  // engraving a sliver tie plus rests that make the final bar's
+  // arithmetic ambiguous.
+  if (beatsPerBar != null) {
+    for (const note of snapped) {
+      const end = note.startBeats + note.durBeats;
+      const barline =
+        firstDownbeatBeat +
+        Math.floor((end - firstDownbeatBeat) / beatsPerBar) * beatsPerBar;
+      if (barline > note.startBeats && end - barline <= 0.25 && end - barline > 1e-6) {
+        note.durBeats = Math.max(0.25, barline - note.startBeats);
+      }
+    }
+  }
+  snapped.sort((a, b) => a.startBeats - b.startBeats || a.midi - b.midi);
+
+  // One voice per staff, chords included: notes starting together
+  // form one chord and share its length; where a chord or note
+  // would ring over the next start in its staff, it is written
+  // only until that start. The other staff is independent, so a
+  // held bass note under right-hand quarters keeps its value.
+  for (const staff of ["treble", "bass"] as const) {
+    const starts = [
+      ...new Set(
+        snapped.filter((note) => note.staff === staff).map((note) => note.startBeats),
+      ),
+    ].sort((a, b) => a - b);
+    for (const note of snapped) {
+      if (note.staff !== staff) continue;
+      const nextStart = starts.find((start) => start > note.startBeats + 1e-6);
+      if (nextStart != null && nextStart < note.startBeats + note.durBeats) {
+        note.durBeats = Math.max(0.25, nextStart - note.startBeats);
+      }
+    }
+  }
+
+  const lastEndBeat = snapped.reduce(
+    (max, note) => Math.max(max, note.startBeats + note.durBeats),
+    0,
+  );
+  // With a meter, the written span ends at a barline: silence after
+  // the last note is written as rests completing the final bar. A
+  // trailing bar that would hold nothing but rests in both staves
+  // is not added — the score ends with the playing.
+  let endBeat = lastEndBeat;
+  if (beatsPerBar != null) {
+    const barsAfterFirst = Math.ceil((endBeat - firstDownbeatBeat) / beatsPerBar - 1e-6);
+    endBeat = firstDownbeatBeat + Math.max(0, barsAfterFirst) * beatsPerBar;
+    if (endBeat <= 0) endBeat = lastEndBeat;
+    while (
+      endBeat - firstDownbeatBeat >= beatsPerBar &&
+      !snapped.some(
+        (note) =>
+          note.startBeats < endBeat &&
+          note.startBeats + note.durBeats > endBeat - beatsPerBar + 1e-6,
+      )
+    ) {
+      endBeat -= beatsPerBar;
+    }
+  }
+
+  const notes: NotationNote[] = [];
+  const rests: NotationRest[] = [];
+
+  const addRests = (staff: StaffKind, from: number, to: number) => {
+    if (to - from < 0.25) return;
+    const bounds = [from, ...splitPoints(from, to), to];
+    for (let i = 0; i < bounds.length - 1; i++) {
+      const segStart = bounds[i] ?? from;
+      const segEnd = bounds[i + 1] ?? to;
+      // A whole empty bar gets a whole-bar rest, whatever the meter.
+      if (
+        beatsPerBar != null &&
+        Math.abs(segEnd - segStart - beatsPerBar) < 1e-6 &&
+        posInBar(segStart) === 0
+      ) {
+        rests.push({
+          staff,
+          start: origin + segStart * beatSec,
+          beatPos: segStart,
+          durBeats: beatsPerBar,
+          wholeBar: true,
+        });
+        continue;
+      }
+      let pos = segStart;
+      for (const value of decompose(segStart, segEnd, true)) {
+        rests.push({
+          staff,
+          start: origin + pos * beatSec,
+          beatPos: pos,
+          durBeats: value,
+          wholeBar: false,
+        });
+        pos += value;
+      }
+    }
+  };
+
+  for (const note of snapped) {
+    const endBeats = note.startBeats + note.durBeats;
+    const bounds = [note.startBeats, ...splitPoints(note.startBeats, endBeats), endBeats];
+    const pieces: { beatPos: number; durBeats: number }[] = [];
+    for (let i = 0; i < bounds.length - 1; i++) {
+      const segStart = bounds[i] ?? note.startBeats;
+      const segEnd = bounds[i + 1] ?? endBeats;
+      let pos = segStart;
+      for (const value of decompose(segStart, segEnd, false)) {
+        pieces.push({ beatPos: pos, durBeats: value });
+        pos += value;
+      }
+    }
+    pieces.forEach((piece, i) => {
+      // A tied piece owns the matching slice of the detection's
+      // raw span, so the trace warp anchors line up piece by piece.
+      const rawScale = note.durBeats > 0 ? note.rawDurBeats / note.durBeats : 1;
+      notes.push({
+        midi: note.midi,
+        staff: note.staff,
+        start: origin + piece.beatPos * beatSec,
+        beatPos: piece.beatPos,
+        durBeats: piece.durBeats,
+        rawBeatPos: note.rawStartBeats + (piece.beatPos - note.startBeats) * rawScale,
+        rawDurBeats: piece.durBeats * rawScale,
+        tieFromPrev: i > 0,
+        tieToNext: i < pieces.length - 1,
+      });
+    });
+  }
+  notes.sort((a, b) => a.beatPos - b.beatPos || a.midi - b.midi);
+
+  // Fill both staves from the notes' occupied intervals: every gap
+  // in a staff — before its first note, between notes, and after
+  // its last note up to the end of the written span — is rests in
+  // that staff. Occupancy, not a running cursor, so a rest can
+  // never land on top of a note or leave a bar short.
+  for (const staff of ["treble", "bass"] as const) {
+    const occupied = snapped
+      .filter((n) => n.staff === staff)
+      .map((n) => ({
+        from: Math.max(0, n.startBeats),
+        to: Math.min(endBeat, n.startBeats + n.durBeats),
+      }))
+      .filter((span) => span.to > span.from)
+      .sort((a, b) => a.from - b.from);
+    let cursor = 0;
+    for (const span of occupied) {
+      if (span.from > cursor) addRests(staff, cursor, span.from);
+      cursor = Math.max(cursor, span.to);
+    }
+    if (endBeat > cursor) addRests(staff, cursor, endBeat);
+  }
+
+  // Every full bar in each staff must add up to the meter. The
+  // construction above guarantees it (one voice per staff, rests
+  // filling exactly the unoccupied beats); if a future change
+  // breaks that, say so in the console rather than engraving a bar
+  // that does not add up.
+  if (beatsPerBar != null) {
+    for (const staff of ["treble", "bass"] as const) {
+      for (
+        let barStart = firstDownbeatBeat;
+        barStart + beatsPerBar <= endBeat + 1e-6;
+        barStart += beatsPerBar
+      ) {
+        const barEnd = barStart + beatsPerBar;
+        const overlap = (from: number, dur: number) =>
+          Math.max(0, Math.min(barEnd, from + dur) - Math.max(barStart, from));
+        // Chord tones share their beats, so notes count by the
+        // union of their spans, not by summing durations.
+        const spans = notes
+          .filter((n) => n.staff === staff)
+          .map((n) => ({
+            from: Math.max(barStart, n.beatPos),
+            to: Math.min(barEnd, n.beatPos + n.durBeats),
+          }))
+          .filter((span) => span.to > span.from)
+          .sort((a, b) => a.from - b.from);
+        let noteBeats = 0;
+        let cursor = barStart;
+        for (const span of spans) {
+          noteBeats += Math.max(0, span.to - Math.max(cursor, span.from));
+          cursor = Math.max(cursor, span.to);
+        }
+        const total =
+          noteBeats +
+          rests
+            .filter((r) => r.staff === staff)
+            .reduce((sum, r) => sum + overlap(r.beatPos, r.durBeats), 0);
+        if (Math.abs(total - beatsPerBar) > 1e-6) {
+          console.warn(
+            `練習相手: ${staff} bar at beat ${barStart} adds up to ${total}, meter is ${beatsPerBar}`,
+          );
+        }
+      }
+    }
+  }
+
+  return {
+    notes,
+    rests,
+    beatSec,
+    origin,
+    beatsPerBar,
+    layoutBeatsPerBar,
+    firstDownbeatBeat,
+    endBeat,
+  };
+}

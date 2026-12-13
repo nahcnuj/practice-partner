@@ -12,7 +12,8 @@ type FeatureSummary,
 type ListenEvent,
 type LiveState,
 } from "./audio";
-import { GrandStaff, quantizeNotes } from "./GrandStaff";
+import { GrandStaff } from "./GrandStaff";
+import { quantizeNotes } from "./notation";
 
 const FIELDS = actionFields<typeof Actions>();
 
