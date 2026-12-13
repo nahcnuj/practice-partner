@@ -1,11 +1,13 @@
 // "チャットで話す" handoff, with the external send replaced by a
 // test double (2026-12-13: the send kept not arriving and there
-// were no tests). What is pinned here: the destination and step
-// order in the relay message, success/failure recording, re-send
-// as a fresh attempt, confirmation transitions, and pending
-// attempts resolving to failed when the relay task ends without
-// confirming. The real spawnTask/chat delivery is verified by a
-// labelled test send, not by CI.
+// were no tests). Diagnosis pinned here: the background relay
+// agent has no chat-instruction tool and, when told to confirm
+// delivery, confirmed failure itself — so its only job now is
+// the final-answer handoff to the main agent, which forwards
+// and confirms. What is pinned: destination, handoff wording,
+// success/failure recording, re-send as a fresh attempt,
+// confirmation transitions, and pending resolution. Real
+// delivery is verified by a labelled test send, not by CI.
 
 import { describe, expect, test} from "bun:test";
 import {
@@ -70,19 +72,11 @@ expect(message).toContain(`chat_id: ${SIDE_CHAT_ID}`);
 expect(message).toContain("サイドチャット");
 });
 
-test("send first, confirm only after success", () => {
-const sendAt = message.indexOf("まず、チャットへ指示を送るツール");
-const confirmAt = message.indexOf("送信が実際に成功したあとでのみ");
-expect(sendAt).toBeGreaterThanOrEqual(0);
-expect(confirmAt).toBeGreaterThan(sendAt);
-expect(message).toContain("送信前に delivered: true で確認しない");
+test("relay agent calls no actions; final answer is the handoff", () => {
+expect(message).toContain("あなた自身はどのアクションも呼ばない");
+expect(message).toContain("");
 expect(message).toContain('attemptId: "share-42-1-r1"');
-});
-
-test("failure path confirms false and hands the summary to the main agent", () => {
-expect(message).toContain("delivered: false");
-expect(message).toContain("メインエージェントへの受け渡し");
-expect(message).toContain("無言でタスクを終えない");
+expect(message).toContain('detail: "main-forwarded"');
 });
 
 test("summary leads with title and shape, not note names", () => {
@@ -122,12 +116,9 @@ const attempt = store.attempts.get(result.attemptId?? "");
 expect(attempt?.status).toBe("pending");
 expect(attempt?.taskId).toBe("task-1");
 expect(attempt?.sessionId).toBe(42);
-// The relay expects the confirmation action and may run in
-// parallel with earlier attempts.
-expect(sent[0]?.options).toEqual({
-expectsAction: "confirmChatShare",
-allowParallel: true,
-});
+// No expectsAction (it would swallow the main-agent handoff);
+// re-sends may run in parallel with earlier attempts.
+expect(sent[0]?.options).toEqual({ allowParallel: true});
 expect(sent[0]?.message).toContain(SIDE_CHAT_ID);
 });
 
@@ -181,26 +172,26 @@ test("delivered confirmation settles the attempt", async () => {
 const store = memoryStore();
 const spawn: SpawnFn = async () => ({ ok: true, taskId: "task-1"});
 const { attemptId} = await startChatShare(deps(store, spawn), SESSION);
-const ok = await confirmChatShare(store, attemptId?? "", true, "side");
+const ok = await confirmChatShare(store, attemptId?? "", true, "main-forwarded");
 expect(ok).toBe(true);
 const attempt = store.attempts.get(attemptId?? "");
 expect(attempt?.status).toBe("delivered");
-expect(attempt?.detail).toBe("side");
+expect(attempt?.detail).toBe("main-forwarded");
 });
 
 test("failed confirmation records the reason", async () => {
 const store = memoryStore();
 const spawn: SpawnFn = async () => ({ ok: true, taskId: "task-1"});
 const { attemptId} = await startChatShare(deps(store, spawn), SESSION);
-await confirmChatShare(store, attemptId?? "", false, "no chat tool");
+await confirmChatShare(store, attemptId?? "", false, "forward failed");
 const attempt = store.attempts.get(attemptId?? "");
 expect(attempt?.status).toBe("failed");
-expect(attempt?.detail).toBe("no chat tool");
+expect(attempt?.detail).toBe("forward failed");
 });
 
 test("confirming an unknown attempt reports false", async () => {
 const store = memoryStore();
-expect(await confirmChatShare(store, "nope", true, "side")).toBe(false);
+expect(await confirmChatShare(store, "nope", true, "main-forwarded")).toBe(false);
 });
 });
 
@@ -218,10 +209,11 @@ test("running relay stays pending", () => {
 expect(resolveShareStatus(pending, "running", 60_000).status).toBe("pending");
 });
 
-test("task ending without confirmation resolves to failed", () => {
-const resolved = resolveShareStatus(pending, "completed", 60_000);
-expect(resolved.status).toBe("failed");
-expect(resolved.persistFailed).toBe(true);
+test("completed relay stays pending while the main agent forwards", () => {
+expect(resolveShareStatus(pending, "completed", 60_000).status).toBe("pending");
+const timedOut = resolveShareStatus(pending, "completed", 11 * 60_000);
+expect(timedOut.status).toBe("failed");
+expect(timedOut.persistFailed).toBe(true);
 });
 
 test("failed and vanished tasks resolve to failed", () => {
@@ -236,10 +228,8 @@ expect(resolveShareStatus(noTask, null, 120_000).status).toBe("failed");
 });
 
 test("settled attempts keep their status", () => {
-const delivered = {...pending, status: "delivered" as const, detail: "side"};
-expect(resolveShareStatus(delivered, "completed", 999_999).status).toBe(
-"delivered",
-);
+const delivered = {...pending, status: "delivered" as const, detail: "main-forwarded"};
+expect(resolveShareStatus(delivered, "completed", 999_999).status).toBe("delivered");
 expect(resolveShareStatus(null, null, 0).status).toBe("unknown");
 });
 });
