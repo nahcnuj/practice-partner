@@ -1,0 +1,381 @@
+// Coaching words for 練習相手: how a measured practice summary is
+// verbalized. Kept free of SDK imports so tests can pin the reading
+// directly (tests/coaching.test.ts).
+//
+// The reading order matters, and it was learned the hard way
+// (2026-12-13): a session titled 「小さな世界」 — a short 8.6s check,
+// then 97s of near-continuous two-handed playing — came back as a
+// list of note names ("レとド♯を行き来して…") that never mentioned
+// the title or that the piece had been played through. The user
+// knows the title is entered, and a through-play is obvious from
+// the length. So the verbalization leads with what a person sitting
+// beside the player would say first:
+//
+//   1. the piece by its entered title,
+//   2. the shape of the practice read from duration and the longest
+//      continuous stretch (played through / short sections repeated
+//      / a brief check),
+//   3. how that compares with the previous session of the same
+//      piece, when there is one,
+//   4. at most one musical observation in words — never a list of
+//      note names as the substance of the comment.
+//
+// And it does not stop at 「通しで弾けたね」: playing through once is
+// playing, not yet practicing. The next step turns the run into
+// practice — take the spot that caught, repeat a short span, check
+// one hand at a time, slow the tempo — chosen from what this
+// performance actually showed. No scores, and gaps or stops are
+// ordinary practice, never something to point at repeatedly.
+
+export type PracticeMode = "piano" | "band" | "voice" | "other";
+
+export interface CoachingFeatures {
+  durationSec: number;
+  longestStretchSec: number;
+  lowRatio: number;
+  highRatio: number;
+  tempoBpm: number | null;
+  intervalCv: number | null;
+  dynamicsCv: number | null;
+  pitchContour: string | null;
+  meter: { beatsPerBar: number; confidence: number; phase: number } | null;
+}
+
+export interface PreviousPractice {
+  memo: string | null;
+  durationSec: number;
+  longestStretchSec: number;
+  nextStep: string;
+  /** True when this is the previous session of the same entered title. */
+  sameSong: boolean;
+}
+
+export interface Feedback {
+  heard: string;
+  nextStep: string;
+  closing: string;
+}
+
+export const MODE_LABEL: Record<PracticeMode, string> = {
+  piano: "ピアノ",
+  band: "軽音楽（バンド）",
+  voice: "声・発声",
+  other: "楽器の練習",
+};
+
+export type PracticeShapeKind =
+  | "through"
+  | "sections"
+  | "short-check"
+  | "steady";
+
+export interface PracticeShape {
+  kind: PracticeShapeKind;
+  /** How the shape is named to the coach model / in the summary. */
+  label: string;
+}
+
+/**
+ * Read the shape of the practice from its length and its longest
+ * continuous stretch. A long session whose longest stretch covers
+ * most of it was played through; a long session built from short
+ * stretches was section work; a brief session was a check. The
+ * thresholds are deliberately coarse — this names what any listener
+ * would hear, it does not grade the playing.
+ */
+export function interpretPracticeShape(f: {
+  durationSec: number;
+  longestStretchSec: number;
+}): PracticeShape {
+  const duration = Math.max(0, f.durationSec);
+  const stretch = Math.min(Math.max(0, f.longestStretchSec), duration || f.longestStretchSec);
+  const ratio = duration > 0 ? stretch / duration : 0;
+  if (duration >= 45 && ratio >= 0.65) {
+    return { kind: "through", label: "通しで弾いた（長くほぼ連続して弾き続けた）" };
+  }
+  if (duration >= 60 && stretch >= 40 && ratio >= 0.5) {
+    return { kind: "through", label: "長めに通して弾いた" };
+  }
+  if (duration < 20) {
+    return { kind: "short-check", label: "短く確かめた" };
+  }
+  if (duration >= 30 && ratio <= 0.45) {
+    return {
+      kind: "sections",
+      label: "短い部分を区切って繰り返す練習だった",
+    };
+  }
+  return { kind: "steady", label: "まとまった長さで弾き続けた" };
+}
+
+function durationWords(sec: number): string {
+  if (sec >= 75 && sec < 105) return "約1分半";
+  if (sec >= 105) return `約${Math.round(sec / 60)}分`;
+  return `約${Math.round(sec)}秒`;
+}
+
+/**
+ * One musical observation in words, distilled from the contour
+ * summary without its note names. Returns null when the contour
+ * says nothing that can be phrased musically — silence is better
+ * than reciting ドレミ at the player.
+ */
+export function musicalObservation(
+  pitchContour: string | null,
+  mode: PracticeMode,
+): string | null {
+  if (!pitchContour) return null;
+  const bothHands =
+    pitchContour.includes("右手") && pitchContour.includes("左手");
+  if (bothHands && mode !== "voice") {
+    return "右手の旋律に左手が下から重なって、両手で曲の形になっていた";
+  }
+  if (pitchContour.includes("上がっていく")) {
+    return mode === "voice"
+      ? "声が少しずつ上がっていく流れだった"
+      : "旋律が少しずつ上がっていく流れだった";
+  }
+  if (pitchContour.includes("下がっていく")) {
+    return mode === "voice"
+      ? "声が少しずつ下がっていく流れだった"
+      : "旋律が少しずつ下がっていく流れだった";
+  }
+  if (pitchContour.includes("同じ高さ") && pitchContour.includes("繰り返")) {
+    return "同じ高さを繰り返しながら進む流れだった";
+  }
+  if (pitchContour.includes("上がったり下がったり")) {
+    return "旋律が上がったり下がったりしながら進んでいた";
+  }
+  if (pitchContour.includes("伸ばし")) {
+    return "音を伸ばしながら進む流れだった";
+  }
+  return null;
+}
+
+/** The measured summary as the coach model should read it: title and
+ *  practice shape first, note-level detail last and explicitly
+ *  demoted to background. */
+export function describeForCoach(
+  mode: PracticeMode,
+  memo: string | null,
+  f: CoachingFeatures,
+  previous: PreviousPractice | null,
+): string {
+  const shape = interpretPracticeShape(f);
+  const lines: (string | null)[] = [
+    memo
+      ? `曲名（ユーザーが入力した題名。この名前で呼ぶこと）: 「${memo}」`
+      : `曲名: 入力なし`,
+    `楽器・形態: ${MODE_LABEL[mode]}`,
+    `練習の形（長さと最長連続演奏からの読み取り。これが声かけの中心）: ${shape.label}`,
+    `演奏時間: ${durationWords(f.durationSec)}（最長連続 ${durationWords(f.longestStretchSec)}）`,
+  ];
+  if (previous?.sameSong && memo) {
+    const prevShape = interpretPracticeShape(previous);
+    lines.push(
+      `前回の同じ曲「${memo}」: ${prevShape.label}（${durationWords(previous.durationSec)}、最長連続 ${durationWords(previous.longestStretchSec)}）。前回提案した次の一手は「${previous.nextStep}」だった。形の変化（短い確認から通しへ、など）があれば自然に触れること。同じ提案をそのまま繰り返さないこと。`,
+    );
+  } else if (previous && previous.durationSec > 0) {
+    lines.push(
+      `前回の練習: ${durationWords(previous.durationSec)}。前回提案した次の一手は「${previous.nextStep}」だった。変化があれば自然に触れてよいが、無理に比べなくてよい。`,
+    );
+  } else if (previous) {
+    lines.push(
+      `直前の区切りで提案した次の一手は「${previous.nextStep}」だった。同じ提案を繰り返さず、変化があれば自然に触れてよい。`,
+    );
+  }
+  const observation = musicalObservation(f.pitchContour, mode);
+  lines.push(
+    observation
+      ? `音の流れ（音楽的な言葉に直したもの。触れるのはこの範囲まで）: ${observation}`
+      : `音の流れ: 音名の羅列にできる材料しかないので、音の並びには触れなくてよい`,
+  );
+  // The raw contour is background for the model's own reading only.
+  // It is labelled as such so it cannot become the comment.
+  if (f.pitchContour) {
+    lines.push(
+      `（参考・音名の近似の並び。声かけに音名を並べたり引用したりしないこと）: ${f.pitchContour}`,
+    );
+  }
+  if (f.tempoBpm) {
+    lines.push(
+      `音の間隔から見たテンポの目安: およそ BPM ${Math.round(f.tempoBpm)}（細かい音符を含む可能性があり、あくまで目安）`,
+    );
+  }
+  if (f.meter) {
+    // A weak reading leans on the ordinary grouping (an even
+    // sequence heard in four); pass it on as that kind of musical
+    // common sense, not as a finding.
+    lines.push(
+      f.meter.confidence >= 0.6
+        ? `拍子の推定: ${f.meter.beatsPerBar}/4 拍子あたり（アクセントからの推定で、断定はしないこと）`
+        : `拍子の捉え方: アクセントの手がかりは弱く、よくある${f.meter.beatsPerBar}/4として区切って捉えた目安（確信度は低め）。拍子を断定せず、触れるなら「${f.meter.beatsPerBar}つずつのまとまり」のように軽く触れる程度にすること`,
+    );
+  }
+  if (f.intervalCv != null) {
+    lines.push(
+      `音の間隔のばらつき: ${f.intervalCv < 0.25 ? "小さい（安定している）" : f.intervalCv < 0.5 ? "中くらい" : "大きい（揺れがある）"}`,
+    );
+  }
+  if (f.dynamicsCv != null) {
+    lines.push(
+      `音量の変化: ${f.dynamicsCv < 0.35 ? "控えめで均一" : f.dynamicsCv < 0.7 ? "ほどよくある" : "大きく動いている"}`,
+    );
+  }
+  return lines.filter(Boolean).join("\n");
+}
+
+export function buildCoachPrompt(
+  mode: PracticeMode,
+  memo: string | null,
+  f: CoachingFeatures,
+  previous: PreviousPractice | null,
+  midPractice = false,
+): string {
+  const voiceNote =
+    mode === "voice"
+      ? `\n\nこれは声・発声の練習です。右手・左手や楽器の話はしないこと。次の一手は発声向けに（息を細く長く伸ばす、母音を変えて同じ音を出す、楽な音域から少しずつ移る、など）。音程の正確さは判定せず、喉に負担のかかる提案（無理に高い・大きい声など）はしないこと。`
+      : "";
+  const midNote = midPractice
+    ? `\n\nこれは練習の途中で、演奏を止めずに届ける声かけです。相手はこの言葉を読みながら弾き続けているかもしれないので、短く、邪魔にならないように。練習の終わりのような言い方はしないこと。`
+    : "";
+  const titleNote = memo
+    ? `- 曲名「${memo}」が分かっているので、heard の最初でその名前で呼ぶこと（例:「${memo}、通しで弾けたね」）。「曲名・メモ」のような言い方をしない。`
+    : `- 曲名は入力されていないので、名前を推測して呼ばないこと。`;
+  return `あなたは音楽練習に付き合う、隣で聴いている練習相手です。演奏そのものではなく、端末が音から読み取った要約だけが渡されます。
+
+${describeForCoach(mode, memo, f, previous)}${voiceNote}${midNote}
+
+この要約をもとに、演奏を聴いたうえでの声かけを日本語で作ってください。
+${titleNote}
+- 声かけの中心は「練習の形」です。通しで弾いたなら通しで弾いたこと、短い部分を繰り返したならその区切り方、短い確認なら確認だったことを、長さから読み取った通りに言葉にすること。前回の同じ曲と形が変わっていれば、その変化にも触れること。
+- 音名の羅列を感想にしないこと。ド・レ・ミなどの音名を並べたり、参考の音の並びを引用したりしない。音の流れに触れるのは、音楽的な言葉（旋律が上がっていく、両手が重なる、低音が支える、など）で一言だけ、必要なときだけ。
+- 点数・採点・順位は付けない。正確さの判定もしない。間違えた箇所や楽譜との一致も断定しない。速さのことは「脈拍」ではなく「テンポ」と言う。
+- 練習では、区切って止まることや間が空くことは普通です（確認したり考えたりするため）。間や停止を指摘したり、問題として扱ったりしないこと。「間が空いた」「止まった」「つまずき」のような言い方はしない。次の一手も、間をなくすことを前提にしない。
+- heard: 聴いた感じを${midPractice ? "1〜2" : "2〜3"}文で。曲名と練習の形から入り、前回の同じ曲との変化があれば触れる。具体的な数字は1つまで。励ましは大げさにせず、実際に聴こえた形に触れる。
+- nextStep: 「通しで弾けたね」の確認で終わらせないこと。通して弾いただけでは、まだ練習にはなっていない。ただ弾いた状態から練習に変える具体的な方法を1つ、今回の演奏から読み取れる形で提案すること。例えば、通しで弾けたなら「引っかかったと感じた数小節だけ取り出して、テンポを落として繰り返し、前後をつなげてからもう一度通す」、両手で弾いたなら「その部分を片手ずつ確かめてから両手に戻す」、短い部分の繰り返しだったなら「前後を少し広げてつなげる」、短い確認だったなら「冒頭から少し先まで通してみる」。1〜2文。「次は〜してみようか」のような誘う言い方で、どこを・どう・何回くらいかが分かる具体さにすること。
+- closing: ${midPractice ? "弾き続けながら受け取れる、短い相づち一言。「聴いてるよ」のような安心感があってよい。" : "練習を続ける気が起きにくい人にも届く、短い一言。5分で終えてもいい、という軽さがあってよい。"}
+- 言葉遣いは親しい相手への自然な日本語。敬語に寄せすぎない。`;
+}
+
+/**
+ * Deterministic fallback so the companion always answers, even if
+ * the model call fails. Grounded only in the measured summary, and
+ * held to the same reading order as the prompt: title, practice
+ * shape, same-song comparison, then a concrete way to turn the run
+ * into practice. `midPractice` words are spoken while the player
+ * keeps playing, so they never close the session.
+ */
+export function fallbackFeedback(
+  mode: PracticeMode,
+  memo: string | null,
+  f: CoachingFeatures,
+  previous: PreviousPractice | null = null,
+  midPractice = false,
+): Feedback {
+  const shape = interpretPracticeShape(f);
+  const title = memo ? `「${memo}」` : null;
+  const verb = mode === "voice" ? "歌えた" : "弾けた";
+  const heardParts: string[] = [];
+
+  if (shape.kind === "through") {
+    heardParts.push(
+      title
+        ? `${title}、通しで${verb}ね。${durationWords(f.durationSec)}、曲の形のまま最後まで行ってたよ。`
+        : `通しで${verb}ね。${durationWords(f.durationSec)}、最後まで流れが続いてたよ。`,
+    );
+  } else if (shape.kind === "sections") {
+    heardParts.push(
+      title
+        ? `${title}、短い部分を区切って繰り返してたね。${durationWords(f.durationSec)}、部分ごとに確かめる練習になってたよ。`
+        : `短い部分を区切って繰り返してたね。${durationWords(f.durationSec)}、部分ごとに確かめる練習になってたよ。`,
+    );
+  } else if (shape.kind === "short-check") {
+    heardParts.push(
+      title
+        ? `${title}、短く確かめてたね。まず音と手の感触を確かめる入り方だと思う。`
+        : `短く確かめてたね。まず音と手の感触を確かめる入り方だと思う。`,
+    );
+  } else {
+    heardParts.push(
+      title
+        ? `${title}、${durationWords(f.durationSec)}聴かせてくれてありがとう。まとまった流れができてたよ。`
+        : `${durationWords(f.durationSec)}聴かせてくれてありがとう。まとまった流れができてたよ。`,
+    );
+  }
+
+  if (previous?.sameSong && memo) {
+    const prevShape = interpretPracticeShape(previous);
+    if (prevShape.kind === "short-check" && shape.kind === "through") {
+      heardParts.push(`前回は短く確かめるところまでだったから、今回は通しまで進んだね。`);
+    } else if (prevShape.kind !== "through" && shape.kind === "through") {
+      heardParts.push(`前回は区切っての練習だったから、通しで${verb}のは進み具合だね。`);
+    } else if (f.longestStretchSec >= previous.longestStretchSec * 1.5 && previous.longestStretchSec >= 10) {
+      heardParts.push(`前回の同じ曲より、長く続けて${verb}ようになってるね。`);
+    }
+  }
+
+  const observation = musicalObservation(f.pitchContour, mode);
+  if (observation && heardParts.length < 3) {
+    heardParts.push(`${observation}。`);
+  }
+
+  let nextStep: string;
+  if (mode === "voice") {
+    if (shape.kind === "through") {
+      nextStep =
+        "次は通しの中で息が浅くなったと感じたフレーズだけ取り出して、母音を「あ」だけにしてゆっくり2回、そのあと歌詞に戻して前後をつなげてみようか。";
+    } else if (shape.kind === "short-check") {
+      nextStep =
+        "次は楽な高さの音を一つ選んで、息を細く長く伸ばしてみようか。無理に高くしなくて大丈夫。";
+    } else {
+      nextStep =
+        "次は同じ音を母音を変えて（あ・え・い・お・う）一度ずつ伸ばしてみようか。息を細く長く、喉は楽なまま。";
+    }
+  } else if (shape.kind === "through") {
+    // The run is done; now make it practice. Which lever depends on
+    // what this performance showed: an unsteady pulse asks for a
+    // slower tempo on a short span, a thin low register for a
+    // left-hand check, otherwise the spot that caught.
+    if (f.intervalCv != null && f.intervalCv >= 0.5) {
+      nextStep =
+        "次は通しの中でテンポが揺れたと感じた数小節だけ取り出して、拍を声に出しながら（1・2・3・4）ゆっくり3回繰り返し、前後をつなげてからもう一度通してみようか。";
+    } else if (mode === "piano" && f.lowRatio < 0.12) {
+      nextStep =
+        "次は通しの中で左手が薄く感じた部分だけ取り出して、左手だけで2回確かめてから両手に戻し、その前後をつなげてみようか。";
+    } else if (mode === "piano") {
+      nextStep =
+        "次は通しの中で一番引っかかったと感じた数小節だけ取り出して、片手ずつ1回ずつ確かめてから両手でゆっくり3回、前後をつなげてからもう一度通してみようか。";
+    } else {
+      nextStep =
+        "次は通しの中で一番引っかかったと感じた数小節だけ取り出して、テンポを落として3回繰り返し、前後をつなげてからもう一度通してみようか。";
+    }
+  } else if (shape.kind === "sections") {
+    nextStep =
+      "次は繰り返した部分の前後を2小節ずつ広げてつなげてみようか。つながったら、その範囲を通して1回弾いてみて。";
+  } else if (shape.kind === "short-check") {
+    nextStep = title
+      ? `次は${title}の冒頭から、少し先まで止まらずに通してみようか。短くても通すと、次に取り出す部分が見えてくるはず。`
+      : "次は冒頭から少し先まで、止まらずに通してみようか。短くても通すと、次に取り出す部分が見えてくるはず。";
+  } else if (mode === "piano" && f.lowRatio < 0.12) {
+    nextStep =
+      "次は左手だけを一度通して、低音の入る場所を確認してみよう。そのあと両手で、左手の音を少しだけ意識して弾くとバランスが変わるはず。";
+  } else if (f.intervalCv != null && f.intervalCv >= 0.5) {
+    nextStep =
+      "次はテンポを落として、拍を声に出しながら（1・2・3・4）短い範囲だけ繰り返してみよう。安定したら少しずつ戻して。";
+  } else if (midPractice) {
+    nextStep =
+      "この流れのまま、もう一度同じところを通してみようか。そのままの調子で大丈夫、聴いてるよ。";
+  } else {
+    nextStep =
+      "次は今の流れの中で引っかかったと感じた短い範囲だけ取り出して、ゆっくり3回繰り返してから前後をつなげてみようか。";
+  }
+
+  return {
+    heard: heardParts.join(""),
+    nextStep,
+    closing: midPractice
+      ? "そのまま続けて大丈夫。聴き続けてるよ。"
+      : "今日はここまででも十分。気が向いたら、もう一回だけ聴かせて。",
+  };
+}

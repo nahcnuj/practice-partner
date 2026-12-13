@@ -110,7 +110,7 @@ function useChatShare() {
         }
         const attemptId = data.attemptId;
         timerRef.current = window.setInterval(() => {
-          if (Date.now() - startedAt > 120_000) {
+          if (Date.now() - startedAt > 600_000) {
             if (timerRef.current != null) window.clearInterval(timerRef.current);
             timerRef.current = null;
             setState("error");
