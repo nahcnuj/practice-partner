@@ -68,8 +68,10 @@ const FEEDBACK_WINDOW_SEC = 8.5;
 // caption says so, and a meter is only written when the accent
 // pattern supported one (see estimateMeter in audio.ts). The raw
 // pitch trace stays underneath, pale and thick — up to about
-// two-thirds of a staff space — breaking around augmentation dots
-// so they stay readable.
+// two-thirds of a staff space. The trace is the raw detected
+// pitch, so it runs continuously wherever the sound continued,
+// including under augmentation dots; the dots are drawn over it
+// afterwards and stay readable because the trace is pale.
 type StaffKind = "treble" | "bass";
 
 interface NotationNote {
@@ -1730,76 +1732,6 @@ export function GrandStaff({
         if (bar > 1e-6) traceBarlineXs.push(xForBeat(bar) - barlineInsetFor(bar));
       }
     }
-    // Augmentation-dot positions, figured before the trace is drawn
-    // so the trace can leave a clear gap around each dot: the trace
-    // is pale but a little thick now, and a line running straight
-    // through a dot (a dotted note in a space puts the dot exactly
-    // on the trace's height) would make the dot read as a bead on
-    // the line instead of part of the notation. Head positions
-    // mirror the placed-note layout below, including the sideways
-    // displacement of a chord head a second from its neighbour, so
-    // the gap lands on the dot that is actually drawn.
-    const dotClearances: { x: number; y: number }[] = [];
-    if (quantized) {
-      const headRx = staffSpace * 0.55;
-      const columnsByKey = new Map<string, number[]>();
-      quantized.notes.forEach((note, index) => {
-        const key = `${note.staff}@${note.beatPos}`;
-        const column = columnsByKey.get(key);
-        if (column) column.push(index);
-        else columnsByKey.set(key, [index]);
-      });
-      const headXByIndex = new Map<number, number>();
-      for (const column of columnsByKey.values()) {
-        const first = quantized.notes[column[0] ?? 0];
-        if (!first) continue;
-        const middleStep = first.staff === "treble" ? 34 : 22;
-        const stepOf = (index: number) =>
-          spelled.get(index)?.step ??
-          Math.round(diatonicStep(quantized.notes[index]?.midi ?? 60));
-        const farthest = column.reduce((best, index) => {
-          const dist = Math.abs(stepOf(index) - middleStep);
-          const bestDist = Math.abs(stepOf(best) - middleStep);
-          return dist > bestDist ||
-            (dist === bestDist && stepOf(index) < middleStep && stepOf(best) >= middleStep)
-            ? index
-            : best;
-        });
-        const stemDown = stepOf(farthest) >= middleStep;
-        let prevStep: number | null = null;
-        let prevDisplaced = false;
-        for (const index of [...column].sort((a, b) => stepOf(a) - stepOf(b))) {
-          const note = quantized.notes[index];
-          if (!note) continue;
-          const step = stepOf(index);
-          const displaced: boolean =
-            prevStep != null && step - prevStep === 1 && !prevDisplaced;
-          headXByIndex.set(
-            index,
-            xForBeat(note.beatPos) + (displaced ? (stemDown ? -headRx * 1.9 : headRx * 1.9) : 0),
-          );
-          prevStep = step;
-          prevDisplaced = displaced;
-        }
-      }
-      quantized.notes.forEach((note, index) => {
-        if (note.durBeats !== 0.75 && note.durBeats !== 1.5 && note.durBeats !== 3) return;
-        const step = spelled.get(index)?.step ?? Math.round(diatonicStep(note.midi));
-        const headX = headXByIndex.get(index) ?? xForBeat(note.beatPos);
-        dotClearances.push({
-          x: headX + headRx + staffSpace * 0.42,
-          y: step % 2 === 0 ? yForStep(step) - stepPx : yForStep(step),
-        });
-      });
-      for (const rest of quantized.rests) {
-        if (rest.durBeats !== 0.75) continue;
-        const middleLineStep = rest.staff === "treble" ? 34 : 22;
-        dotClearances.push({
-          x: xForBeat(rest.beatPos) + staffSpace * 0.62,
-          y: yForStep(middleLineStep) - stepPx,
-        });
-      }
-    }
     g.save();
     g.beginPath();
     g.rect(clefColumn, 0, Math.max(0, traceEndX - clefColumn), height);
@@ -1819,8 +1751,12 @@ export function GrandStaff({
       // written score while easy to follow as the detected pitch.
       // (The practice flow keeps its stronger bar: there the trace
       // is the main thing.)
+      // Dynamics move the feedback trace only a little: a narrow
+      // thickness/alpha range, overall paler than before, so a
+      // quiet stretch does not read as a different kind of mark
+      // from a loud one (and a dot over it stays clear).
       const thickness = compact
-        ? staffSpace * (0.42 + level * 0.25)
+        ? staffSpace * (0.52 + level * 0.15)
         : 2.8 + level * 2.6;
       const prevMidi =
         prev != null
@@ -1833,7 +1769,7 @@ export function GrandStaff({
         point.t - prev.t <= 0.15;
       g.strokeStyle = colorFor(midi);
       g.fillStyle = colorFor(midi);
-      g.globalAlpha = compact ? 0.07 + level * 0.06 : 0.66 + level * 0.3;
+      g.globalAlpha = compact ? 0.05 + level * 0.03 : 0.66 + level * 0.3;
       if (joined && prev != null && prevMidi != null) {
         const pointMidi = midi;
         g.lineWidth = thickness;
@@ -1879,28 +1815,9 @@ export function GrandStaff({
           spanStart = bx + 2.5;
         }
         spans.push([spanStart, xEnd]);
-        // Likewise break the trace around any augmentation dot it
-        // would pass through, so the dot stands on clear ground
-        // (see dotClearances). The round line cap reaches half the
-        // thickness past each cut end, so that much is included in
-        // the clear half-width.
-        const dotClearHalf = staffSpace * 0.36 + thickness / 2;
-        for (const dot of dotClearances) {
-          if (dot.x < x0 - dotClearHalf || dot.x > xEnd + dotClearHalf) continue;
-          const fracAtDot =
-            xEnd > x0 ? Math.max(0, Math.min(1, (dot.x - x0) / (xEnd - x0))) : 0;
-          const yAtDot = y0 + (y1 - y0) * fracAtDot;
-          if (Math.abs(yAtDot - dot.y) > staffSpace * 0.45 + thickness / 2) continue;
-          const cutStart = dot.x - dotClearHalf;
-          const cutEnd = dot.x + dotClearHalf;
-          spans = spans.flatMap(([sx, ex]): [number, number][] => {
-            if (ex <= cutStart || sx >= cutEnd) return [[sx, ex]];
-            const pieces: [number, number][] = [];
-            if (sx < cutStart) pieces.push([sx, cutStart]);
-            if (ex > cutEnd) pieces.push([cutEnd, ex]);
-            return pieces;
-          });
-        }
+        // No gap is cut for augmentation dots: the trace shows
+        // where the sound actually continued, and the dot is
+        // drawn over it with the rest of the notation below.
         for (const [sx, ex] of spans) {
           if (ex - sx < 0.5) continue;
           const t0 = xEnd > x0 ? (sx - x0) / (xEnd - x0) : 0;
@@ -2452,7 +2369,8 @@ export function GrandStaff({
         g.globalAlpha = 1;
         if (p.note.durBeats === 0.75 || p.note.durBeats === 1.5 || p.note.durBeats === 3) {
           const onLine = p.step % 2 === 0;
-          g.globalAlpha = 0.92;
+          // Solid over the continuous pale trace beneath it.
+          g.globalAlpha = 0.98;
           drawGlyph(
             MUSIC_GLYPHS.augmentationDot,
             p.headX + headRx + staffSpace * 0.42,
