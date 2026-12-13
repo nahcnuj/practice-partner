@@ -94,19 +94,23 @@ export interface QuantizedOverlay {
   endBeat: number;
 }
 
-// The feedback score's standard size (user, 2026-12-13): a bar of
-// nothing but quarter notes in 4/4 is sized so that about two such
-// bars fit the width of a portrait (縦長) phone, past the clef and
-// time signature. That is the reference scale for the whole score —
-// a bar with finer notes still takes the wider spacing its contents
-// need (see scoreLayout in GrandStaff.tsx), it just does so at this
-// same px-per-unit, and a longer score scrolls sideways instead of
-// shrinking. The scale follows the viewport width only within a
-// band: never below the size the score had before this basis was
-// set (so a narrow phone keeps readable noteheads and shows a
-// little under two bars), and never so large that a landscape or
-// desktop width blows a quarter-note bar up — there, more bars
-// simply fit, at the same engraved size.
+// The feedback score's standard size, phone-first (user,
+// 2026-12-13, on a real phone: at the earlier two-bars-across
+// size the score felt too large and only a couple of bars were
+// visible): a bar of nothing but quarter notes in 4/4 is sized
+// so that about two and a half such bars fit the width of a
+// portrait (縦長) phone, past the clef and time signature. That
+// is the reference scale for the whole score — a bar with finer
+// notes still takes the wider spacing its contents need (see
+// scoreLayout in GrandStaff.tsx), it just does so at this same
+// px-per-unit, and a longer score scrolls sideways instead of
+// shrinking. The staff height shrinks with it (GrandStaff's
+// compact card), so noteheads keep their proportion to the
+// spacing instead of crowding. The scale follows the viewport
+// width only within a band: never so small that a narrow phone
+// loses readable noteheads, and never so large that a landscape
+// or desktop width blows a quarter-note bar up — there, more
+// bars simply fit, at the same engraved size.
 export const QUARTER_ONLY_BAR_UNITS = 3.22; // 4 beats × 0.78 units + 0.1 trail pad
 
 // Ideal horizontal spacing by written value (user, 2026-12-13,
@@ -125,7 +129,7 @@ export const QUARTER_ONLY_BAR_UNITS = 3.22; // 4 beats × 0.78 units + 0.1 trail
 // notehead's own width, so eighths and sixteenths keep the
 // head-clearance minima they already had. The quarter anchor
 // itself is the portrait scale above: a quarter-only bar still
-// fits about two to a portrait phone.
+// fits about two and a half to a portrait phone.
 export const QUARTER_SPACING_UNITS = 0.78;
 export const SPACING_RATIO_PER_DOUBLING = 1.5;
 export function idealSpacingUnits(durBeats: number): number {
@@ -135,12 +139,15 @@ export function idealSpacingUnits(durBeats: number): number {
   );
 }
 const SCORE_CLEF_RESERVE_PX = 124; // brace + clefs + time signature + first-note inset
-const SCORE_PX_PER_UNIT_MIN = 31;
-const SCORE_PX_PER_UNIT_MAX = 38;
+const SCORE_PX_PER_UNIT_MIN = 27;
+const SCORE_PX_PER_UNIT_MAX = 35;
 export function scorePxPerUnit(viewportW: number): number {
   const usableW = (viewportW > 0 ? viewportW : 350) - SCORE_CLEF_RESERVE_PX;
-  const twoQuarterBars = usableW / (2 * QUARTER_ONLY_BAR_UNITS);
-  return Math.min(SCORE_PX_PER_UNIT_MAX, Math.max(SCORE_PX_PER_UNIT_MIN, twoQuarterBars));
+  const twoAndHalfQuarterBars = usableW / (2.5 * QUARTER_ONLY_BAR_UNITS);
+  return Math.min(
+    SCORE_PX_PER_UNIT_MAX,
+    Math.max(SCORE_PX_PER_UNIT_MIN, twoAndHalfQuarterBars),
+  );
 }
 
 // Written notation for the feedback screen, following ordinary score

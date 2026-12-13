@@ -250,10 +250,28 @@ export function summarizeMeasures(input: {
   const lastEndBeat = Math.max(
     ...notes.map((note) => musicalBeatOf(note) + note.dur / beatSec),
   );
-  const totalBars = Math.max(
+  let totalBars = Math.max(
     1,
     barNumberAtBeat(lastEndBeat - 1e-6, bpb, downbeat),
   );
+  // A final ring decaying a little past the last barline does
+  // not create another bar: the written score ends at that
+  // barline (its last value is capped there), so the words
+  // must not name a final bar the score does not show — the
+  // demo read 全9小節 over a score whose final bar is bar 8,
+  // its bass whole note ringing 0.8 beat past the end
+  // (pianist review, 2026-12-13). A bar no note starts in,
+  // reached only by less than a beat of ring, is not counted;
+  // a value genuinely tied a beat or more into the last bar
+  // still counts it.
+  while (totalBars > 1) {
+    const lastBarStart = downbeat + (totalBars - 1) * bpb;
+    const noteStartsInLastBar = notes.some(
+      (note) => musicalBeatOf(note) >= lastBarStart - 1e-6,
+    );
+    if (noteStartsInLastBar || lastEndBeat - lastBarStart >= 1) break;
+    totalBars -= 1;
+  }
 
   const barTops: (number | null)[] = Array.from(
     { length: totalBars },

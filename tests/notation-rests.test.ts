@@ -79,6 +79,68 @@ describe("rests and the written meter", () => {
   });
 });
 
+describe("rests in both staves through a thinking pause", () => {
+  // The demo's shape: a played bar, silent bars 4-5, then a
+  // bar whose second half is played. Both staves are written
+  // through the silence — the bass staff must not stand blank
+  // in bars 4-5 — and the half-bar silence before later notes
+  // is a half rest, never a whole-bar rest.
+  function pauseFeatures(): FeatureSummary {
+    return {
+      durationSec: 24,
+      onsetCount: 6,
+      pauseCount: 1,
+      longestPauseSec: 16,
+      longestStretchSec: 4,
+      lowRatio: 0,
+      highRatio: 1,
+      tempoBpm: 60,
+      intervalCv: 0,
+      dynamicsCv: 0,
+      firstSoundDelaySec: 0,
+      pitchContour: null,
+      notes: [
+        { midi: 64, start: 0, dur: 1 },
+        { midi: 67, start: 1, dur: 1 },
+        { midi: 72, start: 2, dur: 1 },
+        { midi: 67, start: 3, dur: 1 },
+        // Bar 6 (beats 20-23): silence, then notes in the
+        // second half.
+        { midi: 64, start: 22, dur: 1 },
+        { midi: 67, start: 23, dur: 1 },
+      ],
+      meter: { beatsPerBar: 4, confidence: 0.9, phase: 0 },
+      retakes: [],
+    };
+  }
+
+  test("bars 4-5 carry whole-bar rests in both staves", () => {
+    const overlay = quantizeNotes(pauseFeatures());
+    const rests = overlay?.rests ?? [];
+    for (const staff of ["treble", "bass"] as const) {
+      const silentBars = rests.filter(
+        (rest) =>
+          rest.staff === staff &&
+          (rest.beatPos === 12 || rest.beatPos === 16),
+      );
+      expect(silentBars.map((rest) => rest.beatPos)).toEqual([12, 16]);
+      expect(silentBars.every((rest) => rest.wholeBar)).toBe(true);
+      expect(silentBars.every((rest) => rest.durBeats === 4)).toBe(true);
+    }
+  });
+
+  test("a half-bar silence before later notes is a half rest", () => {
+    const overlay = quantizeNotes(pauseFeatures());
+    const bar6Treble = (overlay?.rests ?? []).filter(
+      (rest) => rest.staff === "treble" && rest.beatPos >= 20,
+    );
+    expect(bar6Treble).toHaveLength(1);
+    expect(bar6Treble[0]?.beatPos).toBe(20);
+    expect(bar6Treble[0]?.durBeats).toBe(2);
+    expect(bar6Treble[0]?.wholeBar).toBe(false);
+  });
+});
+
 describe("2/2 written signature", () => {
   test("2/2 spans four quarter units but signs 2 over 2", () => {
     const overlay = quantizeNotes(

@@ -61,9 +61,28 @@ describe("dense score layout", () => {
       note(77, 3, 1),
     ]);
     // 4 beats x 0.78 units + a little trail pad (see
-    // QUARTER_ONLY_BAR_UNITS in notation.ts).
+    // QUARTER_ONLY_BAR_UNITS in notation.ts). This single bar
+    // is also the final bar, whose trailing margin before the
+    // final barline is deliberately wider (pianist review,
+    // 2026-12-13), so the bound sits a little above the plain
+    // quarter-bar width.
     expect(widthOf(quarters)).toBeGreaterThan(3.1);
-    expect(widthOf(quarters)).toBeLessThan(3.5);
+    expect(widthOf(quarters)).toBeLessThan(3.65);
+  });
+
+  test("the final bar keeps clear air, without standing empty", () => {
+    // A half note ending the final bar keeps at least 72% of
+    // its engraving-ratio width between its head and the final
+    // barline (which sits a 0.46-unit inset before the end of
+    // the grid) — clear of the double bar, but not the full
+    // ratio width plus air that left the final bar's right
+    // side empty (pianist review, 2026-12-13).
+    const finalHalf = overlay([note(72, 0, 1), note(74, 1, 1), note(76, 2, 2)]);
+    const layout = scoreLayout(finalHalf, accidentalNeeds(finalHalf));
+    const headToFinalBarline =
+      layout.totalUnits - layout.unitsAt(2) - 0.46;
+    expect(headToFinalBarline).toBeGreaterThan(0.8);
+    expect(headToFinalBarline).toBeLessThan(1.1);
   });
 
   test("dense sixteenth chords with accidentals and seconds widen the bar", () => {

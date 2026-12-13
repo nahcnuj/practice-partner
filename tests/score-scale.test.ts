@@ -1,11 +1,11 @@
-// The feedback score's standard size (user, 2026-12-13): a bar of
-// nothing but quarter notes in 4/4 is sized so about two such bars
-// fit a portrait phone's width past the clef and time signature.
-// Checked on a landscape screen before, four bars fit and the size
-// read as the standard; the basis is the portrait width instead.
-// Finer-note bars keep taking the wider spacing their contents
-// need at this same scale (scoreLayout), so only the scale itself
-// is pinned here.
+// The feedback score's standard size, phone-first (user,
+// 2026-12-13, on a real phone: at two bars across the score
+// felt too large and only a couple of bars were visible): a
+// bar of nothing but quarter notes in 4/4 is sized so about
+// two and a half such bars fit a portrait phone's width past
+// the clef and time signature. Finer-note bars keep taking
+// the wider spacing their contents need at this same scale
+// (scoreLayout), so only the scale itself is pinned here.
 
 import { describe, expect, test } from "bun:test";
 import { QUARTER_ONLY_BAR_UNITS, scorePxPerUnit } from "../client/src/notation";
@@ -17,25 +17,35 @@ const quarterBarPx = (viewportW: number) =>
   QUARTER_ONLY_BAR_UNITS * scorePxPerUnit(viewportW);
 
 describe("score standard scale", () => {
-  test("portrait phone: about two quarter-only bars fit past the clefs", () => {
+  test("portrait phone: about two and a half quarter-only bars fit past the clefs", () => {
     // 390px phone, 20px page padding each side.
     const viewportW = 350;
     const usableW = viewportW - CLEF_RESERVE_PX;
     const barsAcross = usableW / quarterBarPx(viewportW);
-    expect(barsAcross).toBeGreaterThan(1.9);
-    expect(barsAcross).toBeLessThan(2.1);
+    expect(barsAcross).toBeGreaterThan(2.4);
+    expect(barsAcross).toBeLessThan(2.6);
+  });
+
+  test("a wider phone shows more of the score, not a bigger one", () => {
+    // 412px phone, 20px page padding each side: the user's
+    // phone, where two bars across felt too large.
+    const viewportW = 372;
+    const usableW = viewportW - CLEF_RESERVE_PX;
+    const barsAcross = usableW / quarterBarPx(viewportW);
+    expect(barsAcross).toBeGreaterThan(2.4);
+    expect(quarterBarPx(viewportW)).toBeLessThan(105);
   });
 
   test("wider screens fit more bars instead of blowing the bar up", () => {
     // Landscape / desktop width (the staff column caps at 672px):
     // the bar stays near the portrait size, so more bars fit.
-    expect(scorePxPerUnit(672)).toBeLessThanOrEqual(38);
-    expect(quarterBarPx(672)).toBeLessThan(quarterBarPx(350) * 1.15);
-    expect((672 - CLEF_RESERVE_PX) / quarterBarPx(672)).toBeGreaterThan(4);
+    expect(scorePxPerUnit(672)).toBeLessThanOrEqual(35);
+    expect(quarterBarPx(672)).toBeLessThan(quarterBarPx(350) * 1.3);
+    expect((672 - CLEF_RESERVE_PX) / quarterBarPx(672)).toBeGreaterThan(4.5);
   });
 
-  test("narrow phones keep the previous readable size", () => {
-    expect(scorePxPerUnit(280)).toBe(31);
+  test("narrow phones keep a readable size", () => {
+    expect(scorePxPerUnit(280)).toBe(27);
     expect(scorePxPerUnit(0)).toBe(scorePxPerUnit(350));
   });
 

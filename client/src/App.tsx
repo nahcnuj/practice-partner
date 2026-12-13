@@ -21,7 +21,7 @@ type ListenEvent,
 type LiveState,
 type MeterHint,
 } from "./audio";
-import { GrandStaff } from "./GrandStaff";
+import { GrandStaff, type ScoreCaption } from "./GrandStaff";
 import { quantizeNotes, splitScoreSegments } from "./notation";
 import { analyzeRecordingUrl, type ReplayResult } from "./replay";
 import { summarizeMeasures } from "../../server/src/measures";
@@ -801,19 +801,33 @@ export function App() {
     () => (phase === "feedback" && result ? quantizeNotes(result.features) : null),
     [phase, result],
   );
-  const staffCaption =
+  // Short summary always visible, reading notes folded behind
+  // it (ScoreCaption): on a phone the full explanation ran to
+  // seven lines under the score.
+  const staffCaption: ScoreCaption | null =
     phase === "feedback" && result
       ? quantized && result.features.tempoBpm != null
-        ? `楽譜は推定テンポ（4分音符で BPM ${Math.round(result.features.tempoBpm)}${result.features.meter?.beatUnit === 2 ? `、2分音符の拍では約 ${Math.round(result.features.tempoBpm / 2)}` : ""}）の拍に合わせて書いた目安だよ。${
-            quantized.beatsPerBar != null && result.features.meter
-              ? result.features.meter.corrected
-                ? `拍子記号と小節線は、教えてもらった ${meterLabelOf(result.features.meter)} 拍子で書いたよ。`
-                : result.features.meter.confidence >= 0.6
-                  ? `拍子記号と小節線は ${meterLabelOf(result.features.meter)} 拍子の推定。違っていたら下で直せるよ。`
-                  : `拍子の手がかりは弱かったので、よくある ${meterLabelOf(result.features.meter)} として区切って書いた目安だよ。違っていたら下で直せるよ。`
-              : "拍子を読み取れなかったので、小節線は書いていないよ。下で拍子を教えてもらえれば、その拍子で書き直すよ。"
-          }${quantized.beatsPerBar != null ? "小節番号は譜表の上に書いてあるよ（最初の完全な小節が第1小節で、弱起には番号を付けていないよ）。" : ""}${result.features.retakes.length > 0 ? "弾き直しの区切りごとに大譜表を分けて、戻った先の小節番号で書いてあるよ。" : ""}音がない側の譜表にも休符を書いてあるよ。薄い色の線は検出した音の高さそのままだよ。楽譜は横にスクロールして辿れるよ。小節番号は大きく書いてあるよ。`
-        : "テンポを推定できなかったので、音符の重ね表示はしていないよ。"
+        ? {
+            summary:
+              quantized.beatsPerBar != null && result.features.meter
+                ? result.features.meter.corrected
+                  ? `推定テンポ BPM ${Math.round(result.features.tempoBpm)}、教えてもらった ${meterLabelOf(result.features.meter)} 拍子で書いたよ。横にスクロールして辿れるよ。`
+                  : result.features.meter.confidence >= 0.6
+                    ? `推定テンポ BPM ${Math.round(result.features.tempoBpm)}・${meterLabelOf(result.features.meter)} 拍子の推定で書いた目安だよ。横にスクロールして辿れるよ。`
+                    : `推定テンポ BPM ${Math.round(result.features.tempoBpm)}、拍子は手がかりが弱く ${meterLabelOf(result.features.meter)} として区切った目安だよ。横にスクロールして辿れるよ。`
+                : `推定テンポ BPM ${Math.round(result.features.tempoBpm)} で書いた目安だよ。拍子を読み取れなかったので小節線はないよ。`,
+            detail: `テンポは4分音符で BPM ${Math.round(result.features.tempoBpm)}${result.features.meter?.beatUnit === 2 ? `（2分音符の拍では約 ${Math.round(result.features.tempoBpm / 2)}）` : ""}の推定で、その拍に合わせて書いてあるよ。${
+              quantized.beatsPerBar != null && result.features.meter
+                ? result.features.meter.corrected
+                  ? ""
+                  : "拍子が違っていたら下で直せるよ。"
+                : "下で拍子を教えてもらえれば、その拍子で書き直すよ。"
+            }${quantized.beatsPerBar != null ? "小節番号は譜表の上に書いてあるよ（最初の完全な小節が第1小節で、弱起には番号を付けていないよ）。" : ""}${result.features.retakes.length > 0 ? "弾き直しの区切りごとに大譜表を分けて、戻った先の小節番号で書いてあるよ。" : ""}音がない側の譜表にも休符を書いてあるよ。薄い色の線は検出した音の高さそのままだよ。`,
+          }
+        : {
+            summary:
+              "テンポを推定できなかったので、音符の重ね表示はしていないよ。",
+          }
       : null;
 
   // The player teaches us the meter: re-notate this result under
@@ -1977,7 +1991,7 @@ function ScoreSegments({
 }: {
   features: FeatureSummary;
   history: LiveState["history"];
-  caption: string | null;
+  caption: ScoreCaption | null;
 }) {
   const segments = useMemo(() => splitScoreSegments(features), [features]);
   return (
@@ -2018,9 +2032,9 @@ function ScoreSegments({
         return (
           <div key={index} className="flex w-full flex-col items-center">
             {segments.length > 1 && (
-              // The heading's bar number matches the large
-              // pill number printed at the first system below
-              // it, so the place can be found at a glance.
+              // The heading's bar number matches the small
+              // accent-pilled number printed at the first bar
+              // below it, so the place can be found at a glance.
               <p className="mt-4 w-full px-1 text-base font-semibold">
                 {segment.retake
                   ? `${index + 1}つ目の捉え直し：第${segment.returnedToBarNumber ?? segment.firstBarNumber}小節あたりへ戻って弾き直し（重なり約${overlapBars}小節${segment.retake.connected ? "、重なった部分を越えてつながった" : ""}）`
@@ -2049,7 +2063,7 @@ function SegmentStaff({
   features: FeatureSummary;
   live: LiveState;
   barNumberOffset: number;
-  caption: string | null;
+  caption: ScoreCaption | null;
 }) {
   const quantized = useMemo(
     () => quantizeNotes(features, { barNumberOffset }),
@@ -2308,18 +2322,18 @@ function RecordingControls({
             history={analysisLive?.history ?? []}
             caption={
               analysisQuantized && analysis.features.tempoBpm != null
-                ? `楽譜は推定テンポ（4分音符で BPM ${Math.round(analysis.features.tempoBpm)}）の拍に合わせて書いた目安だよ。${
-                    analysis.features.meter
-                      ? analysis.features.meter.corrected
-                        ? `拍子は教えてもらった ${meterLabelOf(analysis.features.meter)} 拍子で書いたよ。`
-                        : `拍子は ${meterLabelOf(analysis.features.meter)} 拍子の推定だよ。`
-                      : "拍子を読み取れなかったので、小節線は書いていないよ。"
-                  }${
-                    analysisQuantized.beatsPerBar != null
-                      ? `小節番号は譜表の上に書いてあるよ（最初の完全な小節が第1小節で、弱起には番号を付けていないよ）。`
-                      : ""
-                  }${analysis.features.retakes.length > 0 ? "弾き直しの区切りごとに大譜表を分けてあるよ。" : ""}楽譜は横にスクロールして辿れるよ。小節番号は大きく書いてあるよ。`
-                : "テンポを推定できなかったので、音符の重ね表示はしていないよ。"
+                ? {
+                    summary: `推定テンポ BPM ${Math.round(analysis.features.tempoBpm)}${analysis.features.meter ? (analysis.features.meter.corrected ? `、教えてもらった ${meterLabelOf(analysis.features.meter)} 拍子で書いたよ` : `・${meterLabelOf(analysis.features.meter)} 拍子の推定で書いた目安だよ`) : "で書いた目安だよ。拍子を読み取れなかったので小節線はないよ"}。横にスクロールして辿れるよ。`,
+                    detail: `テンポは4分音符で BPM ${Math.round(analysis.features.tempoBpm)} の推定で、その拍に合わせて書いてあるよ。${
+                      analysisQuantized.beatsPerBar != null
+                        ? "小節番号は譜表の上に書いてあるよ（最初の完全な小節が第1小節で、弱起には番号を付けていないよ）。"
+                        : ""
+                    }${analysis.features.retakes.length > 0 ? "弾き直しの区切りごとに大譜表を分けてあるよ。" : ""}音がない側の譜表にも休符を書いてあるよ。薄い色の線は検出した音の高さそのままだよ。`,
+                  }
+                : {
+                    summary:
+                      "テンポを推定できなかったので、音符の重ね表示はしていないよ。",
+                  }
             }
           />
           {analysis.features.pitchContour && (

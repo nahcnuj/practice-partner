@@ -120,3 +120,38 @@ describe("bar numbering convention", () => {
     ).toBeNull();
   });
 });
+
+describe("final ring past the last barline", () => {
+  test("a decaying ring into a ninth bar does not make nine bars", () => {
+    // The demo's shape: eight 4/4 bars at BPM 60, the final
+    // bass whole note ringing 0.8 beat past the final barline.
+    // The score's final bar is bar 8; the words must agree.
+    const notes: MeasureNote[] = [];
+    for (let bar = 0; bar < 8; bar++) {
+      notes.push({ midi: 72, start: bar * 4, dur: 1 });
+    }
+    notes.push({ midi: 48, start: 28, dur: 4.8 });
+    const summary = summarizeMeasures({
+      notes,
+      tempoBpm: 60,
+      meter: { beatsPerBar: 4, confidence: 0.9, phase: 0 },
+    });
+    expect(summary?.totalBars).toBe(8);
+    expect(summary?.text).toContain("全8小節");
+    expect(summary?.text).not.toContain("第9小節");
+  });
+
+  test("a value tied a beat or more into the last bar counts it", () => {
+    const notes: MeasureNote[] = [];
+    for (let bar = 0; bar < 8; bar++) {
+      notes.push({ midi: 72, start: bar * 4, dur: 1 });
+    }
+    notes.push({ midi: 48, start: 28, dur: 6 });
+    const summary = summarizeMeasures({
+      notes,
+      tempoBpm: 60,
+      meter: { beatsPerBar: 4, confidence: 0.9, phase: 0 },
+    });
+    expect(summary?.totalBars).toBe(9);
+  });
+});

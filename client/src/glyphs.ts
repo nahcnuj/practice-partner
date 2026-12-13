@@ -8,9 +8,12 @@
 //
 // The outlines are the Noto Music glyphs (SIL Open Font License 1.1),
 // in font units: 1000 units per em, 250 units per staff space, y up
-// from the baseline. The white noteheads' counters are opened a
-// little beyond the font's, so the hollow stays legible at staff
-// size over the pale pitch trace. `cx`/`cy` is the musical anchor inside the
+// from the baseline. The white noteheads' counters are sized so the
+// hollow stays legible at staff size over the pale pitch trace
+// while a definite rim — about 50 font units on the void head —
+// remains on every side, so a half note reads as a white head of
+// the same family as the black head, not as a thin ring
+// (pianist review, 2026-12-13, mandatory fixes). `cx`/`cy` is the musical anchor inside the
 // glyph — a notehead's center, the line a rest hangs from or sits
 // on, the gap in a sharp that wraps the notehead — so placement is
 // by musical landmark, not by baseline or bounding box. The flag and
@@ -39,16 +42,27 @@ export const MUSIC_GLYPHS = {
   noteheadBlack: { char: "\u{1D158}", cx: 198.5, cy: 134, path:
     "M159 -1Q111 -1 80 22Q50 44 50 90Q50 141 78 182Q107 222 153 246Q199 269 251 269Q295 269 321 246Q347 222 347 179Q347 130 321 89Q295 48 252 24Q210 -1 159 -1Z" },
   // U+1D157 MUSICAL SYMBOL VOID NOTEHEAD
-  // The counter is opened wider than the font's slit (a tilted
-  // oval) so the hollow reads clearly as a white head at staff
-  // size, even over the pale pitch trace; the outer shape is the
-  // font's unchanged. Opened further (2026-12-13 review): the
-  // hollow was still narrow against the rim.
+  // The counter is a tilted oval wider than the font's slit, so
+  // the hollow reads clearly as a white head at staff size, even
+  // over the pale pitch trace; the outer shape is the font's
+  // unchanged. The counter (x 100..297, y 69..199 inside the
+  // outer x 50..347, y -1..269) leaves about 50 font units of
+  // rim on the left and right and about 70 above and below:
+  // at phone size a 2-3px rim, the same visual weight as the
+  // whole head's rim, instead of the hairline ring an earlier
+  // over-opened counter produced (pianist review, 2026-12-13,
+  // mandatory fixes: black and white heads of one family).
   noteheadVoid: { char: "\u{1D157}", cx: 198.5, cy: 134, path:
-    "M159 -1Q111 -1 80 22Q50 44 50 90Q50 141 78 182Q107 222 153 246Q199 269 251 269Q295 269 321 246Q347 222 347 179Q347 130 321 89Q295 48 252 24Q210 -1 159 -1ZM312 214C292 256 222 258 158 216C96 176 62 108 86 58C108 12 178 12 240 54C302 96 336 164 312 214Z" },
+    "M159 -1Q111 -1 80 22Q50 44 50 90Q50 141 78 182Q107 222 153 246Q199 269 251 269Q295 269 321 246Q347 222 347 179Q347 130 321 89Q295 48 252 24Q210 -1 159 -1ZM296 166C285 197 234 208 180 191C126 174 91 134 101 102C112 71 163 60 217 77C271 94 306 134 296 166Z" },
   // U+1D15D MUSICAL SYMBOL WHOLE NOTE
+  // The counter is drawn in a little from the font's, whose
+  // top and bottom rims were only about 10 font units — under
+  // a pixel at phone size, so the head read as two side blobs.
+  // This counter (y 41..228 inside the outer y 8..260) leaves
+  // about 33 units of rim above and below, matching the void
+  // head's rim weight.
   wholeNote: { char: "\u{1D15D}", cx: 257, cy: 134, path:
-    "M50 135Q50 172 77 200Q104 228 150 244Q197 260 253 260Q310 260 358 244Q406 229 435 201Q464 173 464 135Q464 96 436 68Q408 39 362 24Q315 8 259 8Q203 8 156 23Q108 38 79 66Q50 95 50 135ZM288 18Q340 18 358 46Q378 76 378 111Q378 150 354 184Q332 216 296 234Q262 252 218 252Q168 252 150 222Q132 192 132 155Q132 118 154 84Q176 52 212 34Q248 18 288 18Z" },
+    "M50 135Q50 172 77 200Q104 228 150 244Q197 260 253 260Q310 260 358 244Q406 229 435 201Q464 173 464 135Q464 96 436 68Q408 39 362 24Q315 8 259 8Q203 8 156 23Q108 38 79 66Q50 95 50 135ZM286 41Q335 41 352 64Q371 88 371 116Q371 147 348 174Q328 200 294 214Q262 228 220 228Q173 228 156 204Q140 180 140 151Q140 121 160 94Q181 68 215 54Q249 41 286 41Z" },
   // U+1D15F MUSICAL SYMBOL QUARTER NOTE
   quarterNote: { char: "\u{1D15F}", cx: 198.5, cy: 134, path:
     "M350 1009L350 173Q350 130 322 93Q293 56 248 34Q203 11 153 11Q107 11 79 34Q51 58 51 98Q51 129 69 158Q87 187 116 210Q146 234 181 248Q216 261 250 261Q293 261 324 236L324 1009Z" },

@@ -101,7 +101,10 @@ describe("note spacing ratio", () => {
   });
 
   test("dotted half and whole note keep the ratio inside a mixed bar", () => {
-    const dotted = overlay([note(72, 0, 3), note(74, 3, 1)]);
+    // Measured in a non-final bar: a sparse final bar is
+    // deliberately spread wider (pianist review, 2026-12-13),
+    // which is not the ratio this test pins.
+    const dotted = overlay([note(72, 0, 3), note(74, 3, 1), note(76, 4, 1)], 8);
     expect(spacingOf(dotted, 0, 3)).toBeGreaterThanOrEqual(idealSpacingUnits(3) - 1e-6);
     expect(spacingOf(dotted, 0, 3)).toBeLessThan(idealSpacingUnits(3) * 1.12);
 
@@ -113,7 +116,7 @@ describe("note spacing ratio", () => {
 
     // Half + quarter + quarter: the half compresses, the
     // quarters keep their standard spacing.
-    const mixed = overlay([note(72, 0, 2), note(74, 2, 1), note(76, 3, 1)]);
+    const mixed = overlay([note(72, 0, 2), note(74, 2, 1), note(76, 3, 1), note(77, 4, 1)], 8);
     expect(spacingOf(mixed, 0, 2)).toBeCloseTo(idealSpacingUnits(2), 2);
     expect(spacingOf(mixed, 2, 3)).toBeCloseTo(spacingOf(quarters(), 0, 1), 2);
   });
@@ -178,7 +181,11 @@ describe("note spacing ratio", () => {
     // take the whole need again on top.
     const signed = overlay([note(67, 0, 2), note(66, 2, 1), note(64, 3, 1)]);
     const need = accidentalNeeds(signed).get(2)?.units ?? 0;
-    expect(spacingOf(signed, 0, 2)).toBeCloseTo(need, 2);
+    // The sign column also gets the dense-column air
+    // (0.5 spaces against the need's 0.42), a twentieth of a
+    // unit — but never the whole need charged twice.
+    expect(spacingOf(signed, 0, 2)).toBeGreaterThanOrEqual(need - 1e-6);
+    expect(spacingOf(signed, 0, 2)).toBeLessThan(need + 0.1);
     expect(spacingOf(signed, 0, 2)).toBeLessThan(idealSpacingUnits(2) + need);
   });
 
