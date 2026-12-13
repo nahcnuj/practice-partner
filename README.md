@@ -1,9 +1,181 @@
-# practice-partner
+# practice-partner（練習相手）
 
 練習相手 — a one-tap music practice companion that listens through
 the smartphone or tablet microphone and gives encouraging coaching
 suggestions. It runs as a Muse web artifact (Space); this
 repository holds its source.
+
+ピアノ・軽音楽・歌などの練習を、スマホやタブレットのマイクで聴いて、
+点数ではなく「次の一手」を言葉で返す Muse の Space です。演奏の
+解析は端末側で行い、演奏の要約だけが声かけ生成のために Muse の
+推論へ渡ります。練習記録は導入した人の Muse 環境の中だけに
+保存されます。このリポジトリには作者の練習記録・録音・データベースは
+含まれていません。新規導入は空の記録から始まります。
+
+## Muse への導入手順（エージェント向け）
+
+利用者が自分の Muse との会話で「このリポジトリから練習相手を
+入れて」と頼んだら、Muse は以下の手順で導入すること。人間が
+手作業でビルドするものではない。
+
+前提:
+
+- Muse 環境で fullstack の Space（web artifact）が作れること。
+- clone のための git とネットワークが使えること。
+- 利用者の端末でマイク許可が使えること（練習時に必要。導入と
+  デモ確認には不要）。
+- GitHub アカウントや認証は不要（公開リポジトリ）。外部
+  コネクタや API キーも不要。
+- 楽譜の記号フォント（Noto Music）を Google Fonts から読む。
+  読めない環境でも内蔵グリフで描画されるので、導入の必須条件
+  ではない。
+
+### 1. 既存の Space がないか確認する
+
+Space 一覧で名前「練習相手」または slug `lian-xi-xiang-shou` が
+既にないか確認する。既にある場合は上書き・削除せず、更新として
+扱うか利用者に確認する（削除すると練習記録も消える）。更新の
+手順は下の「更新」を参照。同名で slug が違う・同 slug で名前が
+違う場合も既存として扱い、2つ目を作るかどうかは利用者に確認する。
+
+### 2. リポジトリを取得する
+
+```sh
+git clone https://github.com/mahcmuj/practice-partner.git ~/workspace/repos/practice-partner
+cd ~/workspace/repos/practice-partner
+git rev-parse HEAD   # 導入したコミットを控える
+```
+
+既に clone がある場合は、その clone がこのリポジトリのもので
+あることを確認し、未コミットの変更（手順 3 の差し替えを含む）が
+あれば控えてから `git pull` で最新にする。別リポジトリや素性の
+分からない変更がある場合は、別の場所に新規 clone する。
+clone 先は作業用であり、Space 本体は手順 4 で作られる。
+
+### 3. 「チャットで話す」の宛先を導入先のものに差し替える（必須）
+
+このアプリには、練習の要約をサイドチャットへ渡す「チャットで
+話す」機能がある。配布元のソースでは宛先が作者のサイドチャットに
+なっているので、そのまま導入すると要約が届かない。導入前に必ず
+差し替えること。
+
+1. 練習の話をする専用サイドチャットを用意する。利用者が既存の
+   チャットを指定したら `chat.list` で名前から `chat_id` を引く。
+   指定がなければ「ピアノ練習」などの名前で `chat.create`
+   （`context_mode: fresh`）で新規作成し、戻り値の `chat_id` を
+   控える。導入を再試行する場合は、前に作った専用チャットを
+   再利用し、毎回新規作成しない。
+2. clone した `server/src/chat-share.ts` の定数
+   `SIDE_CHAT_ID` の値を、その `chat_id` に書き換える。
+3. 同じファイル内の `Asia/Tokyo`（2か所）は作者のタイムゾーン。
+   利用者のタイムゾーンが違う場合は、利用者のものを IANA 形式
+   （例: `Europe/London`）で書き換える。利用者のタイムゾーンが
+   文脈から分からなければ利用者に聞く。
+4. 差し替え後、`grep -n SIDE_CHAT_ID server/src/chat-share.ts` と
+   `grep -n "Asia/Tokyo" server/src/chat-share.ts` で、新しい
+   `chat_id` になっていること・旧タイムゾーンが残っていないこと
+   （利用者が日本時間なら残っていてよい）を確認する。
+5. 書き換えた clone を上流リポジトリへ push しないこと
+   （`chat_id` は導入先だけのもの）。
+
+### 4. Space を作成し、ビルダーにソースをそのまま渡す
+
+作成は `artifact.create_web_fullstack` で行う。パラメータは
+次のとおり。
+
+- `name`: 「練習相手」
+- `icon_subject`: `space.json` の `description` の文面
+- `verbatim_request`: 利用者の依頼文そのまま（下の引用ブロックを
+  入れない）
+- `capabilities`: `public_web_read: true`、`connectors: []`
+
+作成結果で得た実際の slug を控える（`lian-xi-xiang-shou` になる
+想定だが、違っても失敗ではない。以後は実際の slug を使う）。
+作成を始めたらすぐに、`artifact.send_input` でその slug 宛に
+次の趣旨の指示を送ること。ビルドが先に終わって送れなかった
+場合は、`artifact.edit`（`verbatim_request` は利用者の依頼文
+そのまま）で同じ指示を渡す。要約や再設計をさせず、clone した
+ソースをそのまま使うのが要点。ビルダーが clone 先パスを読めない
+場合は、必須ファイルを添付・貼付して渡す。
+
+> 練習相手アプリを新規導入する。`~/workspace/repos/practice-partner`
+> （コミット `<手順2で控えたSHA>`）のソースをそのまま使って
+> ください。再設計・機能の省略・見た目の変更はしないでください。
+> - 必須ファイル: `client/`、`server/`、`drizzle/`（全
+>   マイグレーションと `drizzle/meta/_journal.json`）、
+>   `space.json`、`tsconfig.base.json`、`bunfig.toml`、
+>   `DATA-PLAN.md`、`package.json`、`AGENTS.md`
+>   （下記の節の扱いを除く）
+> - `space.json` の `platformVersion` や slug は、導入先の現行
+>   形式・実際の slug に合わせてよい。名前と説明はそのまま。
+> - `server/src/chat-share.ts` の `SIDE_CHAT_ID` は
+>   `<手順3のchat_id>`、タイムゾーンは `<利用者のタイムゾーン>`
+>   になっていることを確認してください（配布元の値のままに
+>   しない）。
+> - `package.json` には Muse 環境の `@hatch/space-sdk`
+>   （`file:/opt/hatch/skills/spaces/ts-runtime/dist/space-sdk.tgz`）
+>   を依存に加えてください。リポジトリの `package.json` /
+>   `bun.lock` には意図的に入っていません（下記 CI の節参照）。
+>   その他の依存バージョンは変えないでください。`bun.lock` は
+>   導入先で再生成して構いません。
+> - `tests/`、`.github/`、`README.md`、`LICENSE` は Space には
+>   不要です（clone 側に残してください）。
+> - `AGENTS.md` の「GitHub push policy」の節は配布元の運用
+>   ルールなので、導入先の Space には持ち込まないでください。
+>   楽譜コンポーネントのレビュー規則の節は残して構いません。
+> - データベースは空から始め、マイグレーションを全て適用して
+>   ください。作者の練習記録は存在しません。
+> - 外部コネクタは不要です。公開ウェブ読み取りは、楽譜フォント
+>   （Google Fonts）の取得にだけ使います。
+
+ビルダーが質問してきたら、上記の範囲で答える。利用者の判断が
+要る質問（既存データの扱いなど）は利用者に聞く。ビルド完了の
+報告だけで終わらせず、手順 5 で確認する。
+
+### 5. 導入できたか確認する
+
+1. Space 一覧に「練習相手」（slug `lian-xi-xiang-shou`）があり、
+   開けること。
+2. 公開アクションに少なくとも `finishsession`、`listsessions`、
+   `sharesessiontochat`、`confirmchatshare`、`saverecording`、
+   `listrecordings` があること。
+3. `listsessions` を実行し、`sessions` が空配列で
+   `totalSessions` が 0 であること（新規導入）。
+4. Space の初期画面が表示されること（`artifact.inspect` 等）。
+   「デモの音で試す」の結果画面（声かけと楽譜）は、エージェントが
+   押せない場合は利用者に押してもらい、出たか確認する。デモは
+   記録に残らない。
+5. 利用者に伝えること:
+   - 練習を始めるとマイク許可を求められる。
+   - 「デバッグ録音」は初期状態でオンで、練習の音声が自分の
+     Muse 環境に保存される（記録タブで再生・削除できる）。
+     保存したくない場合は開始前にオフにする。
+   - 「チャットで話す」は、手順 3 で用意したサイドチャットに
+     要約が届く。最初の実練習の記録ができたら一度試して、
+     届くことを確認する。
+6. 導入記録として、実際の slug・導入したコミット SHA・
+   `chat_id`・タイムゾーンを、clone 内の未追跡ファイル
+   `INSTALL.local.md`（または自分のメモリ）に保存する。更新時に
+   必要になる。`INSTALL.local.md` は push しない。
+
+### 更新
+
+新しいコミットを取り込むときは、まず現在の `SIDE_CHAT_ID` と
+タイムゾーンを控え（`INSTALL.local.md` があればそれを使う）、
+`git checkout -- server/src/chat-share.ts` で手順 3 の編集を
+戻してから `git pull` し、差し替えを再適用する。更新前に
+`listsessions` の `totalSessions` を控える。既存 Space への
+編集は `artifact.edit`（`verbatim_request` は利用者の更新依頼
+そのまま）で始め、直後に `artifact.send_input` で手順 4 と同じ
+趣旨の指示を送る。練習記録のデータベースは消さず、
+マイグレーションは追加分だけ適用させる。更新後、手順 5 の
+1・2・4 と、`totalSessions` が更新前より減っていないことを
+確認し、導入記録の SHA を更新する。
+
+### 削除
+
+Space を削除すると練習記録・録音も含めて元に戻せない。削除は
+利用者が明示的に頼んだときだけ行い、事前にその旨を伝える。
 
 ## Dependencies and CI
 
@@ -16,3 +188,7 @@ running `bun test tests/`. The tests import only
 `client/src/audio.ts` and `client/src/notation.ts`, neither of
 which depends on React or the SDK. Building or typechecking the
 full app requires the Muse environment, where the SDK is present.
+
+## License
+
+Apache License 2.0（`LICENSE` 参照）。
