@@ -29,7 +29,10 @@ The app source is mirrored to github.com/mahcmuj/practice-partner
 user instruction (2026-12-13): a change that does not resolve an
 issue needs no pull request — push it straight to `main`. Use a PR
 when the change resolves an issue (so review happens there), and
-merge only with the user's permission.
+merge only with the user's permission. Before pushing, run the same
+check CI runs locally (`bun test tests/`, with ffmpeg available) and
+confirm it passes in the development environment first; do not push
+and wait for CI to find out.
 
 ## Score component review rule
 
