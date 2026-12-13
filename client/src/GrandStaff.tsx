@@ -68,11 +68,13 @@ const BAR_WINDOW_SEC = 20;
 const FEEDBACK_WINDOW_SEC = 8.5;
 // Center-to-center pitch of staggered accidental columns in a chord,
 // in staff spaces: tight and uniform, so the leftmost sign of a
-// chord does not drift away from the chord it belongs to. The
-// rightmost column keeps a constant clearance from the notehead
-// (see the accidental drawing); every layout reserve for extra
-// columns uses this same pitch.
-const ACCIDENTAL_COLUMN_SPACES = 1.0;
+// chord does not drift away from the chord it belongs to, but wide
+// enough that two sharps in neighbouring columns keep a visible
+// horizontal step between them instead of touching. The rightmost
+// column keeps a constant clearance from the notehead (see the
+// accidental drawing); every layout reserve for extra columns uses
+// this same pitch.
+const ACCIDENTAL_COLUMN_SPACES = 1.15;
 
 // Feedback score: the detected notes quantized onto the estimated beat
 // grid and written as notation — proper note values (dotted notes,
@@ -1972,17 +1974,18 @@ export function GrandStaff({
       if (x < clefColumn - 8 || x > width + 8) continue;
       const level = Math.min(1, point.rms * 4);
       // In feedback the raw trace is a pale, thick band under the
-      // notation — up to about two-thirds of a staff space at full
-      // level, thin enough in alpha to stay clearly behind the
-      // written score while easy to follow as the detected pitch.
+      // notation — about two-thirds of a staff space thick wherever
+      // the sound continues, pale in alpha so it stays clearly
+      // behind the written score, but present enough to read as one
+      // continuous band rather than specks behind the noteheads.
       // (The practice flow keeps its stronger bar: there the trace
       // is the main thing.)
       // Dynamics move the feedback trace only a little: a narrow
-      // thickness/alpha range, overall paler than before, so a
-      // quiet stretch does not read as a different kind of mark
-      // from a loud one (and a dot over it stays clear).
+      // thickness/alpha range, so a quiet stretch does not read as
+      // a different kind of mark from a loud one (and a dot over it
+      // stays clear).
       const thickness = compact
-        ? staffSpace * (0.52 + level * 0.15)
+        ? staffSpace * (0.6 + level * 0.07)
         : 2.8 + level * 2.6;
       // Join to the most recent sample carrying this pitch, not
       // only the immediately previous frame: the polyphonic
@@ -2018,7 +2021,7 @@ export function GrandStaff({
         point.t - prevPoint.t <= (quantized ? 0.35 : 0.15);
       g.strokeStyle = colorFor(midi);
       g.fillStyle = colorFor(midi);
-      g.globalAlpha = compact ? 0.05 + level * 0.03 : 0.66 + level * 0.3;
+      g.globalAlpha = compact ? 0.11 + level * 0.03 : 0.66 + level * 0.3;
       if (joined && prevPoint != null && prevMidi != null) {
         const pointMidi = midi;
         g.lineWidth = thickness;
@@ -2158,8 +2161,8 @@ export function GrandStaff({
         if (runExtent < staffSpace * 0.25) continue;
         const level = Math.min(1, run.levelSum / run.segments);
         g.strokeStyle = colorFor(run.midi);
-        g.globalAlpha = 0.05 + level * 0.03;
-        g.lineWidth = staffSpace * (0.52 + level * 0.15);
+        g.globalAlpha = 0.11 + level * 0.03;
+        g.lineWidth = staffSpace * (0.6 + level * 0.07);
         g.beginPath();
         run.points.forEach((point, index) => {
           const prev = run.points[index - 1];
@@ -2479,9 +2482,9 @@ export function GrandStaff({
         // head than a single note's, so the group's longest stem
         // stays near 3.5 spaces in total (see the clamp below).
         const beamMinExtension = (column: NoteColumn) =>
-          staffSpace * (column.notes.length > 1 ? 1.9 : 2.45);
+          staffSpace * (column.notes.length > 1 ? 1.45 : 2.45);
         const groupMinExtension = staffSpace *
-          (beamGroup.some((column) => column.notes.length > 1) ? 1.9 : 2.45);
+          (beamGroup.some((column) => column.notes.length > 1) ? 1.45 : 2.45);
         const firstColumn = beamGroup[0];
         const lastColumn = beamGroup[beamGroup.length - 1];
         if (!firstColumn || !lastColumn) continue;
@@ -2507,8 +2510,8 @@ export function GrandStaff({
         const lastStemX = stemXFor(lastP.x, stemDown, lastP.headRx);
         if (stemDown) {
           beamY1 = Math.max(...groupNotes.map((p) => p.y)) + stemLen;
-          // Keep every stem at least 2.45 spaces long, measured
-          // from the chord head nearest the beam.
+          // Keep every stem at least its minimum extension long,
+          // measured from the chord head nearest the beam.
           for (const column of beamGroup) {
             const head = column.notes[0];
             if (!head) continue;
@@ -2533,7 +2536,7 @@ export function GrandStaff({
           }
         }
         // Keep the beam out of the other staff, every stem at
-        // least 2.45 spaces long, and the longest stem in the group
+        // least its minimum extension, and the longest stem in the group
         // no more than about 3.5 spaces: a beamed group spanning
         // several pitches must not stretch its far stems into
         // poles. The minimum wins when the pitch span is too wide
@@ -2586,7 +2589,8 @@ export function GrandStaff({
         // the extreme head shortens by the chord's own span, so
         // a wide chord does not grow a pole. A single note keeps
         // the full 3.5 spaces. The extension never drops below
-        // 1.75 spaces, so a flag still has room to hang.
+        // 1.3 spaces, so the stem still reads past the extreme
+        // head (and a flag has somewhere to hang).
         const chordSpanSpaces =
           (Math.max(...column.notes.map((p) => p.y)) -
             Math.min(...column.notes.map((p) => p.y))) /
@@ -2595,9 +2599,9 @@ export function GrandStaff({
         const extension =
           staffSpace *
           (isChord
-            ? Math.max(1.75, Math.min(3.5, 3.5 - chordSpanSpaces))
+            ? Math.max(1.3, Math.min(3.5, 3.5 - chordSpanSpaces))
             : 3.5);
-        const minExtension = staffSpace * (isChord ? 1.75 : 2.45);
+        const minExtension = staffSpace * (isChord ? 1.3 : 2.45);
         const end = stemDown
           ? Math.min(extremeY + extension, Math.max(limit, extremeY + minExtension))
           : Math.max(extremeY - extension, Math.min(limit, extremeY - minExtension));
@@ -2890,8 +2894,8 @@ export function GrandStaff({
       //    Horizontally they are condensed to 0.74 so the sign
       //    fits inside its beat's width without shrinking
       //    vertically away from the noteheads.
-      // The whole/half block is about 1 space wide and
-      // 0.55 spaces tall, the engraved size, identical for both. Their glyphs carry a piece of staff
+      // The whole/half block is about 1.05 spaces wide and
+      // 0.62 spaces tall, the engraved proportion, identical for both. Their glyphs carry a piece of staff
       // line through them (for text use); on a real staff that
       // piece would double-draw the line and hold the block a
       // hair off it, so it is clipped away and the anchor shifted
@@ -2921,12 +2925,13 @@ export function GrandStaff({
         treble: quantized.notes.some((note) => note.staff === "treble"),
         bass: quantized.notes.some((note) => note.staff === "bass"),
       };
-      // Block rests: 363 glyph units wide, 110 tall. 0.69 makes
-      // the block about 1 space wide; 1.25 makes it about
-      // 0.55 spaces tall.
-      const blockScaleX = glyphScale * 0.69;
-      const blockScaleY = glyphScale * 1.25;
-      const blockHalfW = staffSpace * 0.5;
+      // Block rests: 363 glyph units wide, 110 tall. 0.72 makes
+      // the block about 1.05 spaces wide; 1.42 makes it about
+      // 0.62 spaces tall, thick enough to read as the engraved
+      // block rather than a thin bar.
+      const blockScaleX = glyphScale * 0.72;
+      const blockScaleY = glyphScale * 1.42;
+      const blockHalfW = staffSpace * 0.55;
       const stripHalf = 12 * blockScaleY;
       // Quarter/eighth/sixteenth rests share the notehead's
       // vertical scale; only the width is condensed.
@@ -2961,7 +2966,7 @@ export function GrandStaff({
           const hangY = yForStep(hangStep);
           g.save();
           g.beginPath();
-          g.rect(cx - blockHalfW, hangY, blockHalfW * 2, staffSpace * 0.65);
+          g.rect(cx - blockHalfW, hangY, blockHalfW * 2, staffSpace * 0.72);
           g.clip();
           drawGlyph(
             MUSIC_GLYPHS.wholeRest,
@@ -2976,7 +2981,7 @@ export function GrandStaff({
         } else if (rest.durBeats >= 2) {
           g.save();
           g.beginPath();
-          g.rect(cx - blockHalfW, middleY - staffSpace * 0.65, blockHalfW * 2, staffSpace * 0.65);
+          g.rect(cx - blockHalfW, middleY - staffSpace * 0.72, blockHalfW * 2, staffSpace * 0.72);
           g.clip();
           drawGlyph(
             MUSIC_GLYPHS.halfRest,
@@ -3146,7 +3151,15 @@ export function GrandStaff({
       for (const topStep of [38, 26]) {
         const topY = yForStep(topStep);
         drawTimeSigNumber(quantized.beatsPerBar, topY + staffSpace);
-        drawTimeSigNumber(4, topY + staffSpace * 3);
+        // The bass staff's lower digit sits a hair higher than
+        // the exact lower-half center: at the grand staff's
+        // bottom line its stem otherwise reads as spilling a
+        // little below the staff. Raised this much, its bottom
+        // lands on the bottom line.
+        drawTimeSigNumber(
+          4,
+          topY + staffSpace * (topStep === 26 ? 2.93 : 3),
+        );
       }
       g.globalAlpha = 1;
     }
