@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { OneScreen, SafeAreaTopScrim, fileToBase64 } from "@hatch/space-sdk/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
@@ -1199,7 +1207,11 @@ export function App() {
   return (
     <div className="bg-[var(--bg)] text-[var(--text)]">
       <SafeAreaTopScrim backgroundColor="var(--bg)" />
-      <OneScreen className="px-5">
+      {/* Wide screens get the width: the practice column and the
+          records list keep their own narrow measure inside, but a
+          retake score can spread its grand staves side by side
+          instead of stacking into a tall strip. */}
+      <OneScreen className="px-5" maxWidth="min(1800px, 100%)">
         {/* Practice fits one screen without scrolling; the feedback
             (振り返り) and the records list scroll. */}
         <OneScreen.Fill scroll={tab === "records" || phase === "feedback"} className="min-h-0">
@@ -1561,7 +1573,10 @@ export function App() {
               )}
             </main>
           ) : (
-            <section className="mx-auto max-w-md pb-6 pt-3" aria-label="これまでの練習の記録">
+            <section
+              className="mx-auto max-w-md pb-6 pt-3 xl:has-[[data-score-segments]]:max-w-[1760px]"
+              aria-label="これまでの練習の記録"
+            >
               <div className="flex items-baseline justify-between">
                 <h2 className="font-voice text-lg">これまでの練習</h2>
                 {sessionsQuery.data && sessionsQuery.data.totalSessions > 0 && (
@@ -1625,7 +1640,7 @@ export function App() {
                     {orphanRecordings.map((recording) => (
                       <li
                         key={recording.id}
-                        className="rounded-3xl bg-[var(--surface)] px-5 py-4"
+                        className="rounded-3xl bg-[var(--surface)] px-5 py-4 xl:mx-auto xl:w-full xl:max-w-md xl:has-[[data-score-segments]]:max-w-none"
                       >
                         <p className="text-sm">
                           {new Date(recording.createdAt).toLocaleString("ja-JP", {
@@ -1652,7 +1667,10 @@ export function App() {
           )}
         </OneScreen.Fill>
 
-        <nav className="grid shrink-0 grid-cols-2 gap-2 py-2" aria-label="画面の切り替え">
+        <nav
+          className="mx-auto grid w-full max-w-xl shrink-0 grid-cols-2 gap-2 py-2"
+          aria-label="画面の切り替え"
+        >
           {(
             [
               { value: "practice", label: "練習" },
@@ -1964,7 +1982,20 @@ function ScoreSegments({
 }) {
   const segments = useMemo(() => splitScoreSegments(features), [features]);
   return (
-    <div className="flex w-full flex-col items-center">
+    // On a wide screen the takes sit side by side (up to three
+    // across) instead of stacking into one tall column: a
+    // landscape viewport should show the retakes together, not
+    // as a vertical strip. The records list widens to match
+    // while a score like this is open (see data-score-segments).
+    <div
+      data-score-segments
+      className="flex w-full flex-col items-center xl:grid xl:items-start xl:gap-x-5 xl:[grid-template-columns:repeat(var(--segment-cols),minmax(0,1fr))]"
+      style={
+        {
+          "--segment-cols": Math.min(Math.max(segments.length, 1), 3),
+        } as CSSProperties
+      }
+    >
       {segments.map((segment, index) => {
         const startSec = segment.retake?.atSec ?? -Infinity;
         const endSec = segments[index + 1]?.retake?.atSec ?? Infinity;
@@ -1995,7 +2026,7 @@ function ScoreSegments({
         return (
           <div key={index} className="flex w-full flex-col items-center">
             {segments.length > 1 && (
-              <p className="mt-3 w-full max-w-md px-1 text-sm font-medium">
+              <p className="mt-3 w-full max-w-2xl px-1 text-sm font-medium xl:max-w-none">
                 {segment.retake
                   ? `${index + 1}つ目の捉え直し：第${segment.returnedToBarNumber ?? segment.firstBarNumber}小節あたりへ戻って弾き直し（重なり約${overlapBars}小節${segment.retake.connected ? "、重なった部分を越えてつながった" : ""}）`
                   : `1つ目の捉え直し：第${segment.firstBarNumber}小節から`}
@@ -2418,7 +2449,7 @@ function SessionCard({
   });
 
   return (
-    <li className="rounded-3xl bg-[var(--surface)] px-5 py-4">
+    <li className="rounded-3xl bg-[var(--surface)] px-5 py-4 xl:mx-auto xl:w-full xl:max-w-md xl:has-[[data-score-segments]]:max-w-none">
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm">
         <span className="font-medium">{dateLabel}</span>
         <span className="text-[var(--dim)]">{MODE_LABEL[session.mode]}</span>
