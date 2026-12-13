@@ -140,8 +140,11 @@ export interface QuantizedOverlay {
 //  - dotted values only where they do not hide a beat that notation
 //    keeps visible (no dotted quarter starting on beat 2 of 4/4,
 //    no half note starting on beat 2 or 4 of 4/4, and so on);
-//  - rests show the beats: a two-beat rest only on beat 1 or 3 of
-//    4/4, otherwise quarter and eighth rests.
+//  - rests show the beats: a two-beat (half) rest only on beat 1
+//    or 3 of a confirmed 4/4, and a whole-bar rest only in a
+//    confirmed meter; with no meter estimated (no barlines drawn)
+//    a long silence is quarter rests, one per beat, never a half
+//    or whole rest implying a bar that was not established.
 export function quantizeNotes(features: FeatureSummary): QuantizedOverlay | null {
   if (features.tempoBpm == null || features.notes.length < 2) return null;
   const beatSec = 60 / features.tempoBpm;
@@ -185,10 +188,15 @@ export function quantizeNotes(features: FeatureSummary): QuantizedOverlay | null
       const onHalfBeat = Math.abs(pos * 2 - Math.round(pos * 2)) < 1e-6;
       let value: number;
       if (forRest) {
-        // Rests keep the beats visible: a two-beat rest only on
-        // beat 1 or 3 of 4/4, a dotted-eighth rest only on a beat,
+        // Rests keep the beats visible: a two-beat (half) rest only
+        // on beat 1 or 3 of a confirmed 4/4 — it means "half the
+        // bar", so when no meter was estimated and no barlines are
+        // drawn it would claim a bar that is not there; a long
+        // silence is then written as quarter rests, one per beat.
+        // (The whole-bar rest in addRests is likewise gated on a
+        // confirmed meter.) A dotted-eighth rest only on a beat,
         // and below the beat only eighth and sixteenth rests.
-        if (remaining >= 2 && layoutBeatsPerBar === 4 && inBar % 2 === 0 && onBeat) {
+        if (remaining >= 2 && beatsPerBar === 4 && inBar % 2 === 0 && onBeat) {
           value = 2;
         } else if (remaining >= 1 && onBeat) {
           value = 1;
