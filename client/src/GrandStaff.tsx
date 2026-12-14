@@ -133,22 +133,21 @@ const HEAD_HALF_SPACES = 0.55;
 // phone: the circled numbers were too big): bar numbers are
 // set at ordinary caption size, like printed bar numbers, not
 // as badges, so the lane needs only that much height.
-const TOP_LANE_CENTER_Y = 15;
 const TOP_LANE_BOTTOM_Y = 28;
 
 // Whole/half block rests (pianist review, 2026-12-13,
 // mandatory fixes): the standard engraved block, plainly
 // wider than tall, neither a thin dash nor a slab. The
-// whole rest is a little wider and thicker than the half
-// (1.28 x 0.56 against 1.10 x 0.46 staff spaces), as in
-// most engraved fonts, so the two are distinguishable by
-// size as well as by hanging below its line versus sitting
-// on its line; at phone size the identical blocks read as
-// the same sign in two places. Each still leaves clear air
-// to the opposite line of its space.
+// whole rest is only a little wider and thicker than the
+// half (1.38 x 0.52 against 1.22 x 0.46 staff spaces), close
+// to the proportions in engraved music fonts. The earlier
+// 1.44 x 0.58 whole block read as a slab and the 1.14 x 0.42
+// half as a dash at phone size; these keep the hanging /
+// sitting distinction without exaggerating either sign, and
+// each leaves clear air to the opposite line of its space.
 export const BLOCK_REST_SPACES = {
-  whole: { width: 1.28, height: 0.56 },
-  half: { width: 1.1, height: 0.46 },
+  whole: { width: 1.38, height: 0.52 },
+  half: { width: 1.22, height: 0.46 },
 } as const;
 
 // Notehead sizes in staff spaces, from the glyph ink in
@@ -156,16 +155,16 @@ export const BLOCK_REST_SPACES = {
 // 414 x 252, at 250 units per space) and the scales the
 // drawing uses. One family: every head is about one space
 // tall; the black head is 1.10 spaces wide, the void head
-// a touch wider at 1.15, and the whole head wider again at
-// 1.39 — not the 1.71 the whole glyph's natural width
+// a touch wider at 1.20, and the whole head wider again at
+// 1.46 — not the 1.71 the whole glyph's natural width
 // produced, which dwarfed the half heads beside it
 // (pianist review, 2026-12-13, mandatory fixes).
 export const NOTEHEAD_SCALES = {
   black: 0.925,
-  voidX: 0.925 * 1.05,
-  voidY: 0.925 * 1.03,
-  wholeX: 0.84,
-  wholeY: 0.98,
+  voidX: 0.925 * 1.09,
+  voidY: 0.925,
+  wholeX: 0.88,
+  wholeY: 0.99,
 } as const;
 export const NOTEHEAD_SPACES = {
   black: {
@@ -209,18 +208,19 @@ export function blockRestVertical(args: {
 
 // Time-signature digit size in staff spaces, and the centers
 // of the upper/lower digits measured from the staff's top line.
-// As engraved, one digit fills its half of the staff: about
-// 1.88 spaces tall and 1.02 wide, centered exactly at
-// 1.0 / 3.0 spaces, so its ink ends just inside the outer
-// line and the middle line in both staves — the middle line
-// is the border between the two digits, and the lower bass
-// digit ends above the bass staff's bottom line, never
-// crossing it (pianist review, 2026-12-13, mandatory fixes).
-// Digit ink in glyphs.ts runs about 735 units tall and 552
-// wide at most (250 units per staff space).
-export const TIME_SIG_DIGIT_SCALE_X = 0.46;
-export const TIME_SIG_DIGIT_SCALE_Y = 0.64;
-export const TIME_SIG_DIGIT_STROKE_UNITS = 3;
+// As engraved, one digit belongs to its half of the staff:
+// about 1.69 spaces tall and 1.04 wide, centered exactly at
+// 1.0 / 3.0 spaces. That leaves a visible margin inside the
+// outer line and the middle line in both staves — the middle
+// line remains the border between the two digits, and the
+// lower bass digit ends clearly above the bass staff's
+// bottom line instead of touching it (pianist review,
+// 2026-12-13, mandatory fixes). Digit ink in glyphs.ts runs
+// about 735 units tall and 552 wide at most (250 units per
+// staff space).
+export const TIME_SIG_DIGIT_SCALE_X = 0.47;
+export const TIME_SIG_DIGIT_SCALE_Y = 0.575;
+export const TIME_SIG_DIGIT_STROKE_UNITS = 8;
 export const TIME_SIG_DIGIT_HEIGHT_SPACES = (735 * TIME_SIG_DIGIT_SCALE_Y) / 250;
 export const TIME_SIG_DIGIT_WIDTH_SPACES = (552 * TIME_SIG_DIGIT_SCALE_X) / 250;
 export const TIME_SIG_CENTERS_SPACES = { upper: 1.0, lower: 3.0 } as const;
@@ -230,86 +230,106 @@ export const TIME_SIG_CENTERS_SPACES = { upper: 1.0, lower: 3.0 } as const;
 // never crowd the digits; on the right, enough that the
 // first notehead clears them.
 export function timeSigReserveSpaces(numerator: number): number {
-  return String(numerator).length * 1.18 + 2.25;
+  // The extra room is mostly on the clef side: the bass
+  // clef's two dots must keep a clear gap from the digits,
+  // not merely avoid touching them.
+  return String(numerator).length * 1.12 + 2.95;
 }
 
 // Quarter-rest size: the glyph's ink is 256 units wide and
-// 755 tall, drawn at these scales so the sign is about 0.63
-// spaces wide and 2.24 tall — the standard proportion beside
+// 755 tall, drawn at these scales so the sign is about 0.74
+// spaces wide and 2.45 tall — the standard proportion beside
 // a quarter note, centered on the middle line and well
-// short of the staff's outer lines, slender enough that its
-// inner counters stay open instead of filling in (pianist
-// review, 2026-12-13, mandatory fixes: not too large).
-export const QUARTER_REST_SCALE_X = 0.62;
-export const QUARTER_REST_SCALE_Y = 0.74;
-export const QUARTER_REST_STROKE_UNITS = 2;
+// short of the staff's outer lines. It is deliberately not
+// enlarged beyond that: at 0.80 x 2.60 with a heavy stroke it
+// competed with the noteheads instead of standing among
+// them (pianist review, 2026-12-13, mandatory fixes).
+export const QUARTER_REST_SCALE_X = 0.72;
+export const QUARTER_REST_SCALE_Y = 0.81;
+export const QUARTER_REST_STROKE_UNITS = 9;
 export const QUARTER_REST_WIDTH_SPACES = (256 * QUARTER_REST_SCALE_X) / 250;
 export const QUARTER_REST_HEIGHT_SPACES = (755 * QUARTER_REST_SCALE_Y) / 250;
 
 // Stem length and reach: direction is unified by the middle
 // line of the note's own staff (below it up, on/above it
 // down — see columnStemDirections), and stems are held to
-// about 3.5 staff spaces as a rule, the octave standard.
-// Inward stems stop well short of the other staff (pianist
-// review, 2026-12-13, mandatory fixes: a left-hand half
-// note's stem must not reach the treble staff's bottom
-// line): a bass stem-up ends at step 27.5, a full 1.25
-// spaces below the treble bottom line (step 30), and a
-// treble stem-down ends symmetrically at step 28.5, 1.25
-// spaces above the bass top line (step 26) — the two limits
-// mirror around middle C (step 28). A bass note just below
-// its middle line (C3, step 21) still gets a 3.25-space
-// stem; only the tip's reach into the gap is given up. The
+// about 3.5 staff spaces as a rule, a shade under the
+// octave: at phone size the full 3.5 read as poles poking
+// well past the staff (pianist review, 2026-12-13, issue
+// #19). A stem tip never stands more than half a space
+// past its own staff's outer line, in either direction.
+// Inward stems stop in the gap, well short of the other
+// staff: a bass stem-up ends at step 27 (the space above
+// the bass top line, 1.5 spaces below the treble bottom
+// line at step 30), and a treble stem-down ends
+// symmetrically at step 29 (the space below the treble
+// bottom line, 1.5 spaces above the bass top line at
+// step 26) — the two limits mirror around middle C
+// (step 28). A bass note just below its middle line (C3,
+// step 21) still gets a 3-space stem, and a treble
+// middle-line note (B4, step 34) a 2.5-space one; only
+// the tip's reach into the gap is given up. Outward stems
+// are capped the same half space past the outer line in
+// the drawing (stemLimitY), so an A4 stem-up no longer
+// stands a space and a half above the treble staff. The
 // limit is hard: a minimum-extension rule must not push a
 // stem or beam into the other staff.
 export const STEM_MAX_SPACES = 3.5;
+// The ordinary stem is a shade under the cap. Drawing every
+// stem at exactly 3.5 spaces made a row of equal poles; the
+// cap remains available to a wide chord, while a single note
+// takes the slightly shorter engraved length.
+export const STEM_TARGET_SPACES = 3.35;
 export function stemLimitStep(staff: StaffKind, stemDown: boolean): number | null {
-  if (staff === "treble" && stemDown) return 28.5;
-  if (staff === "bass" && !stemDown) return 27.5;
+  if (staff === "treble" && stemDown) return 29;
+  if (staff === "bass" && !stemDown) return 27;
   return null;
 }
 
-// Extension past a chord's extreme head, in staff spaces, so
-// the whole stem — farthest head to tip — stays at the
-// 3.5-space cap: a wide chord's extension shortens by its
-// own span instead of growing a pole. Only a chord spanning
-// nearly the cap itself keeps a short 0.65-space stub past
-// its extreme head (a flag still has somewhere to hang);
-// the inward limit above can shorten it further, never the
-// reverse.
+// Extension past a chord's extreme head, in staff spaces.
+// A single note takes STEM_TARGET_SPACES; a chord may use
+// the full 3.5-space cap for farthest head to tip, so its
+// extension shortens by its own span instead of growing a
+// pole. Only a chord spanning nearly the cap itself keeps a
+// short 0.65-space stub past its extreme head (a flag still
+// has somewhere to hang); the inward limit above can shorten
+// it further, never the reverse.
 export function stemExtensionSpaces(chordSpanSpaces: number): number {
+  const span = Math.max(0, chordSpanSpaces);
   return Math.max(
     0.65,
-    Math.min(STEM_MAX_SPACES, STEM_MAX_SPACES - Math.max(0, chordSpanSpaces)),
+    Math.min(STEM_TARGET_SPACES, STEM_MAX_SPACES - span),
   );
 }
 
 // Beam slant in staff spaces for a group whose first and
 // last columns sit `stepDiff` diatonic steps apart (first
 // minus last): engraved beams tilt far less than the notes
-// do, and the tilt is capped at 0.35 spaces so the stems in
-// one group stay near one length instead of fanning out
-// (pianist review, 2026-12-13, mandatory fixes: suppress
-// stem-length variation inside a beam).
+// do, but a wide interval needs more tilt than a step or a
+// third if the stems are not to fan out into one pole and
+// one stub. The tilt therefore grows gently with the
+// interval and is capped at 0.65 spaces (pianist review,
+// 2026-12-13, mandatory fixes: suppress stem-length
+// variation inside a beam).
 export function beamSlantSpaces(stepDiff: number): number {
   if (stepDiff === 0) return 0;
   return (
     Math.sign(stepDiff) *
-    Math.min(0.35, Math.max(0.08, Math.abs(stepDiff) * 0.11))
+    Math.min(0.65, 0.07 + Math.abs(stepDiff) * 0.075)
   );
 }
 
-// The beam's y at the first stem, chosen so the group's
-// stems cluster around 3.3 spaces: the median desired beam
-// position, then hard caps — no stem past STEM_MAX_SPACES
-// (slant included), no stem end past `limitY` (the inward
-// limit toward the other staff, or the outward frame
-// limit) — and, where the pitch span allows, no stem
-// shorter than 2.35 spaces and at least a space of stem
-// past every column's nearest head. The caps always win
-// over the minima: a wide-spanning group shortens its far
-// stems rather than stretching one into a pole or into the
-// other staff.
+// The beam's y at the first stem. Candidate positions are
+// scored by the resulting stem lengths themselves — their
+// range first, then their distance from the ordinary stem
+// length — instead of averaging desired positions and then
+// clamping, which could leave one stem at the cap and its
+// neighbour a stub. Two limits are hard for every candidate:
+// no stem past STEM_MAX_SPACES (slant included), and no stem
+// end past `limitY` (the inward limit toward the other
+// staff, or the outward frame limit). A minimum length and
+// a minimum extension past the nearest head are honoured
+// whenever they can coexist with those hard limits.
 export function beamStartY(args: {
   // Per column: the head nearest the beam and the head
   // farthest from it, in px, plus the column's place along
@@ -321,65 +341,100 @@ export function beamStartY(args: {
   staffSpace: number;
 }): number {
   const { columns, stemDown, slantPx, limitY, staffSpace } = args;
+  if (columns.length === 0) return limitY;
   const dir = stemDown ? 1 : -1;
-  const desired = columns.map(
-    (column) =>
-      column.farthestY + dir * staffSpace * 3.3 - slantPx * column.t,
-  );
-  let beamY =
-    desired.length > 0
-      ? desired.reduce((sum, y) => sum + y, 0) / desired.length
-      : limitY;
+  // Beam-start y values that put one column's stem at a
+  // chosen length, or its end exactly on the limit.
+  const yForLength = (
+    column: { farthestY: number; t: number },
+    lengthSpaces: number,
+  ) =>
+    column.farthestY +
+    dir * staffSpace * lengthSpaces -
+    slantPx * column.t;
+  const yForLimit = (column: { t: number }) =>
+    limitY - slantPx * column.t;
+
+  // Hard interval for the beam start: stemDown beams may not
+  // go below the smallest cap/limit y; stem-up beams may not
+  // go above the largest. The opposite side is bounded only
+  // by the soft minima below.
+  let hardLow = Number.NEGATIVE_INFINITY;
+  let hardHigh = Number.POSITIVE_INFINITY;
   for (const column of columns) {
-    // Hard cap: this stem, slant included, at most
-    // STEM_MAX_SPACES from its farthest head.
-    const cap =
-      column.farthestY +
-      dir * staffSpace * STEM_MAX_SPACES -
-      slantPx * column.t;
-    beamY = stemDown ? Math.min(beamY, cap) : Math.max(beamY, cap);
-  }
-  // Hard cap: every stem end stays on its own side of the
-  // limit (never reaching the other staff).
-  beamY = stemDown
-    ? Math.min(beamY, limitY - Math.max(0, slantPx))
-    : Math.max(beamY, limitY - Math.min(0, slantPx));
-  for (const column of columns) {
-    // Minima, only where they do not break the caps above:
-    // a stem of at least 2.35 spaces, and a space past the
-    // nearest head.
-    const floor = Math.max(
-      column.farthestY + dir * staffSpace * 2.35 - slantPx * column.t,
-      column.nearestY + dir * staffSpace * 1.0 - slantPx * column.t,
-    );
+    const capY = yForLength(column, STEM_MAX_SPACES);
+    const limitStartY = yForLimit(column);
     if (stemDown) {
-      const cap = Math.min(
-        column.farthestY + dir * staffSpace * STEM_MAX_SPACES - slantPx * column.t,
-        limitY - Math.max(0, slantPx),
-      );
-      if (floor <= cap) beamY = Math.max(beamY, Math.min(floor, cap));
+      hardHigh = Math.min(hardHigh, capY, limitStartY);
     } else {
-      const cap = Math.max(
-        column.farthestY + dir * staffSpace * STEM_MAX_SPACES - slantPx * column.t,
-        limitY - Math.min(0, slantPx),
-      );
-      if (floor >= cap) beamY = Math.min(beamY, Math.max(floor, cap));
+      hardLow = Math.max(hardLow, capY, limitStartY);
     }
   }
-  // Re-apply the hard caps last, so no minimum above can
-  // have pushed a stem past 3.5 spaces or into the other
-  // staff through another column's floor.
+  // Soft interval: stems of at least 2.45 spaces and at
+  // least 0.85 spaces past every nearest head, used only
+  // where it overlaps the hard interval.
+  let softLow = Number.NEGATIVE_INFINITY;
+  let softHigh = Number.POSITIVE_INFINITY;
   for (const column of columns) {
-    const cap =
-      column.farthestY +
-      dir * staffSpace * STEM_MAX_SPACES -
-      slantPx * column.t;
-    beamY = stemDown ? Math.min(beamY, cap) : Math.max(beamY, cap);
+    const lengthFloorY = yForLength(column, 2.45);
+    const nearestFloorY =
+      column.nearestY + dir * staffSpace * 0.85 - slantPx * column.t;
+    if (stemDown) {
+      softLow = Math.max(softLow, lengthFloorY, nearestFloorY);
+    } else {
+      softHigh = Math.min(softHigh, lengthFloorY, nearestFloorY);
+    }
   }
-  beamY = stemDown
-    ? Math.min(beamY, limitY - Math.max(0, slantPx))
-    : Math.max(beamY, limitY - Math.min(0, slantPx));
-  return beamY;
+  const low = Math.max(hardLow, Math.min(softLow, hardHigh));
+  const high = Math.min(hardHigh, Math.max(softHigh, hardLow));
+  const clamp = (y: number) => Math.max(low, Math.min(high, y));
+
+  const candidates = new Set<number>([clamp(low), clamp(high)]);
+  for (const column of columns) {
+    for (const length of [2.45, 2.8, 3.05, STEM_TARGET_SPACES, STEM_MAX_SPACES]) {
+      candidates.add(clamp(yForLength(column, length)));
+    }
+    candidates.add(clamp(yForLimit(column)));
+  }
+  const desired = columns.map((column) =>
+    yForLength(column, STEM_TARGET_SPACES),
+  );
+  candidates.add(
+    clamp(desired.reduce((sum, y) => sum + y, 0) / desired.length),
+  );
+  const sortedDesired = [...desired].sort((a, b) => a - b);
+  candidates.add(
+    clamp(sortedDesired[Math.floor(sortedDesired.length / 2)] ?? limitY),
+  );
+
+  let bestY = clamp(limitY);
+  let bestScore = Number.POSITIVE_INFINITY;
+  for (const candidate of candidates) {
+    const lengths = columns.map(
+      (column) =>
+        (dir * (candidate + slantPx * column.t - column.farthestY)) /
+        staffSpace,
+    );
+    const range = Math.max(...lengths) - Math.min(...lengths);
+    const mean =
+      lengths.reduce((sum, length) => sum + length, 0) / lengths.length;
+    const targetError =
+      lengths.reduce(
+        (sum, length) => sum + Math.abs(length - STEM_TARGET_SPACES),
+        0,
+      ) / lengths.length;
+    const spreadError =
+      lengths.reduce((sum, length) => sum + Math.abs(length - mean), 0) /
+      lengths.length;
+    // Range dominates: equal-looking stems matter more than
+    // every stem sitting exactly on the target length.
+    const score = range * 2 + targetError * 0.45 + spreadError * 0.2;
+    if (score < bestScore - 1e-9) {
+      bestScore = score;
+      bestY = candidate;
+    }
+  }
+  return bestY;
 }
 
 // The raw trace band's centerline sits exactly on the
@@ -397,9 +452,18 @@ export const TRACE_CENTER_OFFSET_SPACES = 0;
 // terminus still reads as the sound's end, and the last
 // note's band is never cut away altogether (pianist review,
 // 2026-12-13, mandatory fixes).
-export const TRACE_BARLINE_GAP_SPACES = 0.32;
-export const TRACE_FINAL_GAP_SPACES = 0.38;
-export const TRACE_REST_GAP_SPACES = 0.82;
+export const TRACE_BARLINE_GAP_SPACES = 0.36;
+export const TRACE_FINAL_GAP_SPACES = 0.4;
+export const TRACE_REST_GAP_SPACES = 0.92;
+// The band itself stays behind the notation: under half a
+// staff space thick, pale, and fading almost to nothing at
+// the exact point where the detected sound ended, so the
+// terminus is a quiet cut rather than a squared-off end
+// competing with rests and barlines.
+export const TRACE_THICKNESS_SPACES = 0.48;
+export const TRACE_ALPHA = 0.22;
+export const TRACE_TAIL_FADE_SPACES = 0.55;
+export const TRACE_TAIL_ALPHA = 0.05;
 // Clear air before the next note's head center when a sound
 // runs right up to the next note in the same staff: the
 // band is cut visibly short of that head (whose half width
@@ -407,19 +471,29 @@ export const TRACE_REST_GAP_SPACES = 0.82;
 // and past the head's left rim (pianist review,
 // 2026-12-13, mandatory fixes: the tail must not overlap
 // the next note).
-export const TRACE_NEXT_NOTE_GAP_SPACES = 0.8;
+export const TRACE_NEXT_NOTE_GAP_SPACES = 0.76;
 
 // How far a ledger line runs past its notehead on each side, in
-// staff spaces: a definite 0.55 spaces of line past the head
-// on both sides (pianist review, 2026-12-13, mandatory
-// fixes: ledger lines must extend sufficiently past the
-// head, left and right), every line a note needs always
-// drawn at the staff lines' own darkness, and the line
-// through a note on a line passing exactly through its
-// head's center so the pitch of a white head below (or
-// above) the staff can be counted from it. The layout
-// reserves the same reach.
-export const LEDGER_EXTENSION_SPACES = 0.55;
+// staff spaces: a definite 0.46 spaces of line past the head
+// on both sides, enough that the line is unmistakably a
+// ledger line at phone size without sprawling into a staff-
+// line fragment. Every line a note needs is drawn at the
+// staff lines' own darkness, and the line through a note on
+// a line passes exactly through its head's center so the
+// pitch of a white head below (or above) the staff can be
+// counted from it. The layout reserves the same reach.
+export const LEDGER_EXTENSION_SPACES = 0.46;
+
+// Lone eighth/sixteenth flag size. The glyph ink is about
+// 274 x 750 units; at these scales it stands about 0.86
+// spaces wide and 2.04 tall, with its curve open enough to
+// read as a flag rather than a hook pressed to the stem.
+// The layout reserve in noteColumnGeometry uses the same
+// rightward reach.
+export const FLAG_SCALE_X = 0.78;
+export const FLAG_SCALE_Y = 0.68;
+export const FLAG_WIDTH_SPACES = (274 * FLAG_SCALE_X) / 250;
+export const FLAG_HEIGHT_SPACES = (750 * FLAG_SCALE_Y) / 250;
 
 // Where the raw pitch trace of one written note ends, in beats:
 // where the detected sound ended, not where its written value
@@ -498,7 +572,7 @@ export function traceSpanBounds(args: {
     const length = Math.min(
       room,
       Math.max(
-        args.headWidthPx * 0.95,
+        args.headWidthPx * 0.8,
         room * Math.max(0, Math.min(1, args.rawFraction)),
       ),
     );
@@ -582,25 +656,27 @@ export function traceSegmentsOutsideWhiteHeads(
 // the first bar's virtual barline (a plain inset before its
 // first beat, past the clefs and time signature) included
 // (pianist review, 2026-12-13, mandatory fixes: always align
-// the number above the bar's left end). One px of clearance
-// keeps the digit's ink from touching the line's own column;
+// the number above the bar's left end). Three px of clearance
+// keeps the digit's ink from touching the line's own column
+// while keeping the same left-edge alignment for every bar;
 // the scroll snap padding rests the barline, and with it the
 // number, clear of the edge fade.
-export const BAR_NUMBER_OFFSET_PX = 2;
+export const BAR_NUMBER_OFFSET_PX = 3;
 
 // The final barline, drawn as plain rectangles so the
 // thin-plus-thick pair is exact at phone size (pianist
 // review, 2026-12-13, mandatory fixes: draw the final
 // barline clearly as thin line plus thick line): a thin
-// line, a clear gap, and a thick line about three and a half times the
-// thin one's width, all in staff spaces, spanning the grand
-// staff. The thin line centers on the barline inset
-// position every barline uses; the thick line stands to its
-// right.
+// line, a clear gap, and a thick line a little over three
+// times the thin one's width, all in staff spaces, spanning
+// the grand staff. The thin line centers on the barline
+// inset position every barline uses; the thick line stands
+// to its right, and the staff lines end exactly at its
+// right edge.
 export const FINAL_BARLINE_SPACES = {
-  thin: 0.14,
-  gap: 0.34,
-  thick: 0.46,
+  thin: 0.16,
+  gap: 0.3,
+  thick: 0.5,
 } as const;
 // Right edge of the thick line, and the visual center of the
 // pair, measured right of the thin line's center.
@@ -881,10 +957,12 @@ function noteColumnGeometry(
       note.durBeats === 0.75 || note.durBeats === 1.5 || note.durBeats === 3;
     if (dotted) right = Math.max(right, offset + half + 0.62);
     // A lone flagged eighth/sixteenth, stem up: the flag hangs
-    // right of the stem, past the head's right edge (its ink
-    // reaches about 0.75 spaces right of the stem).
+    // right of the stem, past the head's right edge. Reserve
+    // its full drawn reach (FLAG_WIDTH_SPACES) plus air, so a
+    // dense bar widens instead of letting the flag touch the
+    // next column.
     if (!beamed && !stemDown && note.durBeats <= 0.75) {
-      right = Math.max(right, half + 0.88);
+      right = Math.max(right, half + FLAG_WIDTH_SPACES + 0.12);
     }
   }
   // Accidental columns, staggered in engraved order (top sign
@@ -1159,7 +1237,7 @@ export function scoreLayout(
           right = Math.max(right, geometry.rightSpaces);
         }
         for (const rest of staffEvents.filter((event) => event.kind === "rest")) {
-          // The quarter rest is about 0.63 spaces wide
+          // The quarter rest is about 0.74 spaces wide
           // (QUARTER_REST_WIDTH_SPACES); reserve its ink plus
           // a little air, no more.
           const half =
@@ -1168,7 +1246,7 @@ export function scoreLayout(
               : rest.durBeats >= 2
                 ? BLOCK_REST_SPACES.half.width / 2 + 0.05
                 : rest.durBeats >= 1
-                  ? 0.4
+                  ? QUARTER_REST_WIDTH_SPACES / 2 + 0.05
                   : 0.38;
           left = Math.max(left, half);
           const dottedRest =
@@ -1208,9 +1286,12 @@ export function scoreLayout(
   // room before its head.
   const baseSpacing = (gap: number, prev: LayoutEvent | null): number => {
     if (prev?.wholeBar) return 0.34;
-    if (gap <= 0.25 + 1e-6) return 0.78;
-    if (gap <= 0.5 + 1e-6) return 0.9;
-    if (gap < 1 - 1e-6) return 0.95;
+    // Sub-quarter columns take real horizontal room: the
+    // score scrolls sideways, so a dense beat widens rather
+    // than squeezing heads, stems, beams and flags together.
+    if (gap <= 0.25 + 1e-6) return 0.86;
+    if (gap <= 0.5 + 1e-6) return 0.98;
+    if (gap < 1 - 1e-6) return 1.02;
     if (prev && prev.durBeats > gap + 1e-6) {
       return (idealSpacingUnits(prev.durBeats) / prev.durBeats) * gap;
     }
@@ -1226,10 +1307,10 @@ export function scoreLayout(
       event.kind === "rest" && event.durBeats >= 1 && event.durBeats < 2;
     if (quarterRest(prev) || quarterRest(next)) spacing += 0.06;
     else if (prev.kind === "rest" || next.kind === "rest") spacing -= 0.06;
-    if (isDotted(prev) && gap <= 0.75 + 1e-6) spacing = Math.max(spacing, 1.05);
+    if (isDotted(prev) && gap <= 0.75 + 1e-6) spacing = Math.max(spacing, 1.12);
     // A tie arc between two heads needs span enough to read as
     // an arc, not a pointed wedge squeezed between the heads.
-    if (prev.tieToNext || next.tieFromPrev) spacing = Math.max(spacing, 0.85);
+    if (prev.tieToNext || next.tieFromPrev) spacing = Math.max(spacing, 0.94);
     if (next.kind === "note" && accidentalAt.has(`${next.staff}@${next.beatPos}`)) {
       spacing = Math.max(spacing, accidentalNeeds.get(next.beatPos)?.units ?? 1.2);
     }
@@ -1404,14 +1485,14 @@ export function scoreLayout(
             const heads = columnEvents.filter(
               (event) => event.staff === staff && event.kind === "note",
             ).length;
-            return sum + Math.max(0, heads - 2) * 0.12;
+            return sum + Math.max(0, heads - 2) * 0.16;
           }, 0);
         spacing += denseExtra(prevEvents) + denseExtra(nextEvents);
         for (const prev of prevEvents) {
           if (isDotted(prev) && to - from <= 0.75 + 1e-6) {
-            spacing = Math.max(spacing, 1.05);
+            spacing = Math.max(spacing, 1.12);
           }
-          if (prev.tieToNext) spacing = Math.max(spacing, 0.85);
+          if (prev.tieToNext) spacing = Math.max(spacing, 0.94);
           for (const next of nextEvents) {
             if (next.staff === prev.staff) {
               spacing = Math.max(spacing, spacingNeeded(prev, next));
@@ -1478,7 +1559,7 @@ export function scoreLayout(
           if (prevExtent && prevColumnBeat != null) {
             const right = prevExtent.right;
             const left = nextExtent.left;
-            const air = Math.max(right, left) > 0.8 ? 0.5 : 0.24;
+            const air = Math.max(right, left) > 0.8 ? 0.56 : 0.3;
             const granted =
               prevColumnBeat >= bar.start - 1e-6
                 ? (columnUnits.get(from) ?? cumulative) -
@@ -2196,7 +2277,7 @@ export function GrandStaff({
   const scoreW = quantized
     ? firstBeatX +
       (layoutForWidth?.totalUnits ?? 0) * pxPerUnit -
-      spaceForWidth * 0.39 +
+      spaceForWidth * (0.85 - FINAL_BARLINE_RIGHT_SPACES) +
       18
     : 0;
   // Scroll-snap points at each barline as actually drawn —
@@ -3169,11 +3250,13 @@ export function GrandStaff({
         ];
       }
       g.lineJoin = "round";
-      // Round caps, inset below so the cap's tip — not its
-      // center — lands where the sound ended: a butt cap read
-      // as a hard-cut rectangle end (pianist review,
-      // 2026-12-13).
-      g.lineCap = "round";
+      // Butt caps keep the geometry honest: the band stops
+      // exactly where the detected sound ended and never
+      // crosses a rest, barline or final barline. The
+      // gradient below fades that exact terminus almost to
+      // nothing, so the end does not read as a hard rectangle
+      // or as part of the notation.
+      g.lineCap = "butt";
       for (const run of mergedRuns) {
         if (run.points.length < 2 || run.segments === 0) continue;
         const first = run.points[0];
@@ -3184,11 +3267,11 @@ export function GrandStaff({
         const runExtent = last.x - first.x;
         if (runExtent < staffSpace * 0.15) continue;
         const level = Math.min(1, run.levelSum / run.segments);
-        g.globalAlpha = 0.26 + level * 0.07;
-        // A little over half a staff space, steady across the
-        // run so the band reads as one pale ribbon behind the
+        g.globalAlpha = TRACE_ALPHA + level * 0.04;
+        // Under half a staff space, steady across the run so
+        // the band reads as one pale ribbon behind the
         // notation, never as a mark of its own.
-        const thickness = staffSpace * (0.58 + level * 0.04);
+        const thickness = staffSpace * (TRACE_THICKNESS_SPACES + level * 0.03);
         g.lineWidth = thickness;
         // Hidden inside white noteheads: the band is cut out
         // over every white head at its height, so a half or
@@ -3206,38 +3289,30 @@ export function GrandStaff({
         const rgba = (alpha: number) =>
           base.replace("rgb(", "rgba(").replace(")", `, ${alpha})`);
         segments.forEach((segment, segmentIndex) => {
-          const segmentExtent = segment.toX - segment.fromX;
-          // The terminus is a clear cut at the exact place
-          // the sound ended — before a rest, a barline, or
-          // the next note's head (traceSpanBounds) — not a
-          // long fade to a whisper, which left the end
-          // unreadable and let the tail seem to run into the
-          // next notation (pianist review, 2026-12-13,
-          // mandatory fixes). Only a short softening over
-          // about a quarter space keeps the round cap from
-          // reading as a pill-shaped mark of its own. A
-          // segment emerging from behind a white head starts
-          // at full strength, as if the band ran behind the
-          // head. The path itself is inset by half the
-          // thickness at both ends so the round caps finish
-          // exactly at the band's span.
-          const inset = Math.min(thickness / 2, segmentExtent / 4);
-          const x0 = segment.fromX + inset;
-          const x1 = segment.toX - inset;
+          // The geometry is cut at the exact place the sound
+          // ended — before a rest, a barline, or the next
+          // note's head (traceSpanBounds) — while the ink
+          // fades over the last half space or so. That keeps
+          // the detected end from becoming a conspicuous
+          // squared-off band end. A segment emerging from
+          // behind a white head starts at full strength, as
+          // if the band ran behind the head.
+          const x0 = segment.fromX;
+          const x1 = segment.toX;
           const isFirst = segmentIndex === 0;
           const isLast = segmentIndex === segments.length - 1;
           const gradient = g.createLinearGradient(x0, 0, x1, 0);
           const headFade = Math.min(
             0.3,
-            (staffSpace * 0.25) / Math.max(1, x1 - x0),
+            (staffSpace * 0.18) / Math.max(1, x1 - x0),
           );
           const tailFade = Math.min(
-            0.3,
-            (staffSpace * 0.25) / Math.max(1, x1 - x0),
+            0.65,
+            (staffSpace * TRACE_TAIL_FADE_SPACES) / Math.max(1, x1 - x0),
           );
           gradient.addColorStop(
             0,
-            rgba(isFirst && !run.tieFromPrev ? 0.75 : 1),
+            rgba(isFirst && !run.tieFromPrev ? 0.35 : 1),
           );
           gradient.addColorStop(headFade, rgba(1));
           gradient.addColorStop(
@@ -3246,7 +3321,7 @@ export function GrandStaff({
           );
           gradient.addColorStop(
             1,
-            rgba(isLast && !run.tieToNext ? 0.85 : 1),
+            rgba(isLast && !run.tieToNext ? TRACE_TAIL_ALPHA : 1),
           );
           g.strokeStyle = gradient;
           g.beginPath();
@@ -3271,7 +3346,7 @@ export function GrandStaff({
       // Notehead size is figured from the staff space: a head in
       // a space fills that space, touching both lines around it.
       // One family (NOTEHEAD_SPACES): every head about one space
-      // tall, black 1.10 spaces wide, void 1.15, whole 1.39 —
+      // tall, black 1.10 spaces wide, void 1.20, whole 1.46 —
       // the whole glyph condensed from its natural 1.71 so it
       // no longer dwarfs the half heads beside it. Their
       // counters are sized in glyphs.ts so the hollow reads
@@ -3585,25 +3660,26 @@ export function GrandStaff({
         flushGroup();
       }
 
-      // Stems run about 3.5 staff spaces from the head's
-      // center (STEM_MAX_SPACES) as a rule — the same for
-      // every note unless the other staff or the frame is in
-      // the way, and beamed stems are not stretched past it.
-      // Inward stems stop at stemLimitStep, in the gap
-      // between the staves but far enough across it that a
-      // middle-line stem still reaches the full 3.5 spaces.
-      // Outward stems may run the same 3.5 spaces from the
-      // middle line past the outer line (a bass D3 stem-down,
-      // a treble A4 stem-up) instead of being clipped short
-      // by the staff edge. The inward limit is hard (see the
-      // clamps below): no minimum-extension rule may push a
-      // stem or beam into the other staff.
+      // Stems run about STEM_TARGET_SPACES from the head's
+      // center as a rule, never past the 3.5-space cap
+      // (STEM_MAX_SPACES), and beamed stems are placed to
+      // keep their lengths close. No tip
+      // stands more than half a space past its own staff's
+      // outer line: inward stems stop at stemLimitStep, in
+      // the gap between the staves (a middle-line stem
+      // still reaches 2.5 spaces), and outward stems stop
+      // half a space past the outer line (a treble A4
+      // stem-up ends just above the top line instead of
+      // standing a space and a half over the staff; a bass
+      // D3 stem-down mirrors it). The limit is hard (see
+      // the clamps below): no minimum-extension rule may
+      // push a stem or beam into the other staff.
       const stemLimitY = (staff: StaffKind, stemDown: boolean): number => {
         const inward = stemLimitStep(staff, stemDown);
         if (inward != null) return yForStep(inward);
         return stemDown
-          ? yForStep(18) + staffSpace * 1.65
-          : yForStep(38) - staffSpace * 1.65;
+          ? yForStep(18) + staffSpace * 0.5
+          : yForStep(38) - staffSpace * 0.5;
       };
       for (const beamGroup of beamGroups) {
         const groupNotes = beamGroup.flatMap((column) => column.notes);
@@ -3630,18 +3706,18 @@ export function GrandStaff({
           stemDown
             ? Math.min(...column.notes.map((p) => p.step))
             : Math.max(...column.notes.map((p) => p.step));
-        // Beam slant follows the melodic direction, kept
-        // shallow (beamSlantSpaces): engraved beams tilt far
-        // less than the notes do, so the group's stems stay
-        // near one length.
+        // Beam slant follows the melodic direction
+        // (beamSlantSpaces): engraved beams tilt far less
+        // than the notes do, but enough on a wide interval
+        // that the group's stems stay near one length.
         const slant =
           beamSlantSpaces(columnStep(firstColumn) - columnStep(lastColumn)) *
           staffSpace;
         const beamStaff = firstColumn.staff;
         const firstStemX = stemXFor(firstP.x, stemDown, firstP.headRx);
         const lastStemX = stemXFor(lastP.x, stemDown, lastP.headRx);
-        // The beam sits where the group's stems cluster
-        // around 3.3 spaces, hard-capped at STEM_MAX_SPACES
+        // The beam sits where the group's stem lengths
+        // cluster closest, hard-capped at STEM_MAX_SPACES
         // and at the limit toward the other staff
         // (beamStartY) — never stretched into poles, never
         // reaching across the gap.
@@ -3703,8 +3779,8 @@ export function GrandStaff({
         // from its farthest head to the stem end: the
         // extension beyond the extreme head shortens by the
         // chord's own span (stemExtensionSpaces), so a wide
-        // chord does not grow a pole. A single note keeps the
-        // full 3.5 spaces.
+        // chord does not grow a pole. A single note takes
+        // STEM_TARGET_SPACES, just under the cap.
         const chordSpanSpaces =
           (Math.max(...column.notes.map((p) => p.y)) -
             Math.min(...column.notes.map((p) => p.y))) /
@@ -3819,12 +3895,12 @@ export function GrandStaff({
 
       // Stems and flags. The flags are U+1D16E (combining flag-1)
       // and U+1D16F (flag-2, for a lone sixteenth), anchored at
-      // the stem's end; stem-down flags mirror them. Drawn a
-      // little wider than tall-scaled (0.72 x 0.60), the eighth
-      // flag stands about 1.8 staff spaces tall and 0.79 wide,
-      // its curve opening naturally instead of reading as a
-      // thin hook against the 3.5-space stem (pianist review,
-      // 2026-12-13, mandatory fixes: natural flag shape).
+      // the stem's end; stem-down flags mirror them. At
+      // FLAG_SCALE_X / FLAG_SCALE_Y the eighth flag stands
+      // about 2.04 staff spaces tall and 0.86 wide, its curve
+      // opening naturally instead of reading as a thin hook
+      // against the stem (pianist review, 2026-12-13,
+      // mandatory fixes: natural flag shape).
       g.strokeStyle = colors.text;
       g.fillStyle = colors.text;
       g.globalAlpha = 0.92;
@@ -3850,8 +3926,8 @@ export function GrandStaff({
             p.note.durBeats === 0.25 ? MUSIC_GLYPHS.flag2 : MUSIC_GLYPHS.flag,
             p.stemX,
             p.stemEndY,
-            glyphScale * 0.72,
-            glyphScale * 0.6,
+            glyphScale * FLAG_SCALE_X,
+            glyphScale * FLAG_SCALE_Y,
             p.stemDown,
           );
         }
@@ -3949,12 +4025,11 @@ export function GrandStaff({
 
       // Ledger lines (加線), drawn after the noteheads so no
       // head, stem, or trace can cover them: every line a note
-      // outside the staff needs, extending a definite 0.55
+      // outside the staff needs, extending a definite 0.46
       // spaces past the head on both sides
-      // (LEDGER_EXTENSION_SPACES, pianist review 2026-12-13
-      // mandatory fixes), drawn a little darker than the
-      // staff lines so a short line still reads unmistakably
-      // as a ledger line at phone size. The line
+      // (LEDGER_EXTENSION_SPACES), drawn at the staff lines'
+      // own thickness and darkness, so it reads as one of the
+      // staff's lines continued, not a darker dash. The line
       // through a note on a line passes exactly through its
       // head's center (p.y, unrounded — the same y the head
       // glyph is anchored at), so the pitch of a white head
@@ -3962,8 +4037,8 @@ export function GrandStaff({
       // accidental stands left of the head, the line stops
       // short of the sign instead of crossing it.
       g.strokeStyle = colors.text;
-      g.lineWidth = compact ? 1.15 : 1;
-      g.globalAlpha = compact ? 0.72 : 0.34;
+      g.lineWidth = compact ? 1.12 : 1;
+      g.globalAlpha = compact ? 0.56 : 0.34;
       placed.forEach((p, index) => {
         if (p.x < clefColumn - rx * 3 || p.x > width + rx) return;
         const leftExtension = spelled.get(index)?.kind
@@ -4117,14 +4192,14 @@ export function GrandStaff({
       //    gap to the opposite line of its space;
       //  - quarter (U+1D13D), eighth (U+1D13E), and sixteenth
       //    (U+1D13F) rests: ink centered exactly on the middle
-      //    line. The quarter rest spans about 2.42 spaces —
+      //    line. The quarter rest spans about 2.45 spaces —
       //    readable, well short of the staff's full height —
       //    the eighth about 1.7 with its dot in the space above
       //    the middle line, and the sixteenth about 2.6 with
       //    both dots distinct.
       // The blocks are the standard proportions
-      // (BLOCK_REST_SPACES: whole 1.28 × 0.56, half
-      // 1.10 × 0.46 spaces). Their glyphs carry a piece of staff
+      // (BLOCK_REST_SPACES: whole 1.38 × 0.52, half
+      // 1.22 × 0.46 spaces). Their glyphs carry a piece of staff
       // line through them (for text use); on a real staff that
       // piece would double-draw the line and hold the block a
       // hair off it, so it is clipped away and the anchor shifted
@@ -4167,22 +4242,22 @@ export function GrandStaff({
       // never shaves the block itself.
       const blockHalfW = staffSpace * 0.74;
       // The line a block rest hangs from (whole) or sits on
-      // (half), redrawn just past the block at a little over
-      // the staff lines' darkness, so the hanging/sitting
-      // relation is unambiguous at phone size without the
-      // segment sprawling into a wide bar of its own
-      // (pianist review, 2026-12-13, mandatory fixes:
-      // standard rest proportions).
+      // (half), redrawn just past the block at the staff
+      // lines' own darkness, so the hanging/sitting relation
+      // is unambiguous at phone size without the segment
+      // sprawling into a wide bar of its own (pianist review,
+      // 2026-12-13, mandatory fixes: standard rest
+      // proportions).
       const drawBlockRestLine = (cx: number, lineY: number, halfW: number) => {
         g.save();
         g.strokeStyle = colors.text;
-        g.globalAlpha = 0.72;
-        g.lineWidth = 1.15;
+        g.globalAlpha = 0.56;
+        g.lineWidth = 1.12;
         // Exactly on the block's edge (unrounded): the line
         // the block hangs from or sits on, not a hair off it.
         g.beginPath();
-        g.moveTo(cx - halfW - staffSpace * 0.14, lineY);
-        g.lineTo(cx + halfW + staffSpace * 0.14, lineY);
+        g.moveTo(cx - halfW - staffSpace * 0.1, lineY);
+        g.lineTo(cx + halfW + staffSpace * 0.1, lineY);
         g.stroke();
         g.restore();
       };
@@ -4301,7 +4376,7 @@ export function GrandStaff({
             );
           }
         } else if (rest.durBeats >= 1) {
-          // About 0.63 spaces wide and 2.24 tall
+          // About 0.74 spaces wide and 2.45 tall
           // (QUARTER_REST_WIDTH_SPACES /
           // QUARTER_REST_HEIGHT_SPACES): readable beside a
           // quarter note without occupying the staff's full
@@ -4381,9 +4456,9 @@ export function GrandStaff({
       } else if (endX + staffSpace * 1.1 < width + staffSpace) {
         g.fillStyle = colors.text;
         g.globalAlpha = 1;
-        const thinW = Math.max(1.3, staffSpace * FINAL_BARLINE_SPACES.thin);
+        const thinW = Math.max(1.5, staffSpace * FINAL_BARLINE_SPACES.thin);
         const gapW = staffSpace * FINAL_BARLINE_SPACES.gap;
-        const thickW = Math.max(3.6, staffSpace * FINAL_BARLINE_SPACES.thick);
+        const thickW = Math.max(4.2, staffSpace * FINAL_BARLINE_SPACES.thick);
         g.fillRect(endX - thinW / 2, staffTopY, thinW, staffBottomY - staffTopY);
         g.fillRect(
           endX + thinW / 2 + gapW,
@@ -4456,16 +4531,16 @@ export function GrandStaff({
       quantized.showTimeSignature !== false
     ) {
       // Time-signature digits: the music font's own digit
-      // outlines, sized as engraved so one digit fills its
-      // half of the staff (the upper digit in the upper half,
-      // the lower digit in the lower half, in BOTH staves,
-      // the middle line the border between them). The
-      // reserve (timeSigReserveSpaces) is wide enough that
-      // the bass clef's two dots keep clear air from the
-      // digits, and the
-      // outlines are forced because the digits served beside
-      // Noto Music sit on a different baseline (see drawGlyph).
-      const sigX = clefColumn - timeSigWidth / 2 + staffSpace * 0.1;
+      // outlines, sized as engraved so one digit sits inside
+      // its half of the staff (the upper digit in the upper
+      // half, the lower digit in the lower half, in BOTH
+      // staves, the middle line the border between them).
+      // The reserve (timeSigReserveSpaces) and the rightward
+      // shift below keep clear air between the bass clef's
+      // two dots and the digits. The outlines are forced
+      // because the digits served beside Noto Music sit on a
+      // different baseline (see drawGlyph).
+      const sigX = clefColumn - timeSigWidth / 2 + staffSpace * 0.3;
       // Ordinary black, full ink: a time signature is notation,
       // not a caption (pianist review, 2026-12-13).
       g.fillStyle = colors.text;
@@ -4479,15 +4554,15 @@ export function GrandStaff({
           // of an engraved time-signature number.
           drawGlyph(
             glyph,
-            sigX + (i - (digits.length - 1) / 2) * staffSpace * 1.15,
+            sigX + (i - (digits.length - 1) / 2) * staffSpace * 1.08,
             centerY,
             // Digit ink is about 735 units tall and 552 wide.
-            // TIME_SIG_DIGIT_SCALE_Y makes it about 1.88 spaces
+            // TIME_SIG_DIGIT_SCALE_Y makes it about 1.69 spaces
             // tall, centered exactly in its half of the staff
-            // (centers at 1.0 / 3.0 spaces), its ink ending
-            // just inside the outer and middle lines in both
-            // staves — the lower bass digit ends above the
-            // bottom line, never crossing it.
+            // (centers at 1.0 / 3.0 spaces), with margin inside
+            // the outer and middle lines in both staves — the
+            // lower bass digit ends clearly above the bottom
+            // line, never crossing it.
             glyphScale * TIME_SIG_DIGIT_SCALE_X,
             glyphScale * TIME_SIG_DIGIT_SCALE_Y,
             false,
@@ -4503,7 +4578,7 @@ export function GrandStaff({
           quantized.timeSigNumerator ?? quantized.beatsPerBar,
           topY + staffSpace * TIME_SIG_CENTERS_SPACES.upper,
         );
-        // Each digit fills its own half of the staff,
+        // Each digit sits inside its own half of the staff,
         // centered at 1.0 / 3.0 spaces with the middle line
         // as the border, so neither digit crosses an outer
         // line — above all the bass staff's bottom line.
@@ -4519,6 +4594,12 @@ export function GrandStaff({
     // them and the numbers themselves draw from the same
     // measurements. (The field names keep "pill" from the
     // earlier circled design; no number is circled now.)
+    // One size and one baseline for every bar number, so the
+    // row of numbers sits on a single line above the staff
+    // whatever the bar widths (pianist review, 2026-12-13).
+    const barNumberFontPx = Math.round(
+      Math.max(12, Math.min(14, staffSpace * 0.92)),
+    );
     const barNumberPills: {
       x: number;
       label: string;
@@ -4565,10 +4646,8 @@ export function GrandStaff({
         // dress, the first included (pianist review,
         // 2026-12-13: bar 1 alone circled read as a different
         // kind of mark from the rest).
-        const fontPx = Math.round(
-          Math.max(12, Math.min(14, staffSpace * 0.92)),
-        );
-        g.font = `700 ${fontPx}px Georgia, "Times New Roman", serif`;
+        const fontPx = barNumberFontPx;
+        g.font = `italic 700 ${fontPx}px Georgia, "Times New Roman", serif`;
         const label = `${number}`;
         const textW = g.measureText(label).width;
         barNumberPills.push({
@@ -4666,11 +4745,13 @@ export function GrandStaff({
       // and circling them all dominated the staff on a phone
       // (user, 2026-12-13).
       g.textAlign = "left";
-      g.textBaseline = "middle";
-      const numberY = TOP_LANE_CENTER_Y;
+      // Shared alphabetic baseline: every digit's foot on the
+      // same line, not centered per-glyph.
+      g.textBaseline = "alphabetic";
+      const numberY = TOP_LANE_BOTTOM_Y - 5;
       for (const pill of barNumberPills) {
         const { x, label, fontPx } = pill;
-        g.font = `700 ${fontPx}px Georgia, "Times New Roman", serif`;
+        g.font = `italic 700 ${fontPx}px Georgia, "Times New Roman", serif`;
         g.globalAlpha = 0.9;
         g.strokeStyle = colors.surface;
         g.lineWidth = 3;

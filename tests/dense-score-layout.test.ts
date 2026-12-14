@@ -173,6 +173,31 @@ describe("dense score layout", () => {
     expect(spacing).toBeGreaterThan(1.3);
   });
 
+  test("plain sixteenths and a lone flag take horizontal room", () => {
+    // A dense beat widens sideways instead of squeezing its
+    // columns: four plain sixteenths take materially more
+    // than a quarter-note beat, and a lone flagged eighth
+    // reserves the flag's reach before the next head.
+    const sixteenths = spacingOf(
+      [
+        note(72, 0, 0.25),
+        note(74, 0.25, 0.25),
+        note(76, 0.5, 0.25),
+        note(77, 0.75, 0.25),
+        note(79, 1, 1),
+      ],
+      0,
+      1,
+    );
+    expect(sixteenths).toBeGreaterThan(3.2);
+    const flagged = spacingOf(
+      [note(64, 0, 0.5), note(67, 0.5, 1), note(72, 1.5, 1)],
+      0,
+      0.5,
+    );
+    expect(flagged).toBeGreaterThan(1.05);
+  });
+
   test("a tied dense figure is wider than the same figure untied", () => {
     const figure = (tied: boolean) => {
       const notes: NotationNote[] = [];

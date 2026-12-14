@@ -10,7 +10,15 @@
 // center to the drawn edges in each of those cases.
 
 import { describe, expect, test } from "bun:test";
-import { wholeBarCenterX } from "../client/src/GrandStaff";
+import {
+  accidentalNeeds,
+  scoreLayout,
+  wholeBarCenterX,
+} from "../client/src/GrandStaff";
+import type {
+  NotationNote,
+  QuantizedOverlay,
+} from "../client/src/notation";
 
 // A simple beat grid: 30px a beat from x=140, plain barline
 // inset 12px, accidental-opening inset 34px at the beats in
@@ -145,6 +153,86 @@ describe("whole-bar centering", () => {
       const right = 140 + 8 * pxPerBeat - 34;
       expect(x).toBe((left + right) / 2);
     }
+  });
+
+test("the demo's final bar centers in the real layout, at phone scale", () => {
+    // Not a fake beat grid: the actual scoreLayout spacing
+    // for a final bar holding right-hand E4 G4 C5(half)
+    // over a left-hand whole note, laid out at a portrait
+    // phone's px-per-unit. The whole note's head center is
+    // the exact midpoint of the barlines as drawn — the
+    // opening barline and the final barline's visual
+    // center — whatever the other staff holds, and it sits
+    // well right of the bar's first beat, where an
+    // uncentered whole note would stand (issue #19).
+    const note = (
+      midi: number,
+      beatPos: number,
+      durBeats: number,
+    ): NotationNote => ({
+      midi,
+      staff: midi >= 60 ? "treble" : "bass",
+      start: beatPos,
+      beatPos,
+      durBeats,
+      rawBeatPos: beatPos,
+      rawDurBeats: durBeats,
+      tieFromPrev: false,
+      tieToNext: false,
+    });
+    const quantized: QuantizedOverlay = {
+      notes: [
+        note(64, 24, 1),
+        note(60, 25, 1),
+        note(62, 26, 2),
+        note(48, 24, 1),
+        note(64, 28, 1),
+        note(67, 29, 1),
+        note(72, 30, 2),
+        note(48, 28, 4),
+      ],
+      rests: [
+        { staff: "bass", start: 25, beatPos: 25, durBeats: 1, wholeBar: false },
+        { staff: "bass", start: 26, beatPos: 26, durBeats: 2, wholeBar: false },
+      ],
+      beatSec: 0.53,
+      origin: 0,
+      beatsPerBar: 4,
+      timeSigNumerator: 4,
+      timeSigDenominator: 4,
+      barNumberOffset: 6,
+      layoutBeatsPerBar: 4,
+      firstDownbeatBeat: 24,
+      endBeat: 32,
+    };
+    const layout = scoreLayout(quantized, accidentalNeeds(quantized));
+    const staffSpace = 13;
+    const unitPx = 28;
+    const scoreX0 = 150;
+    const xForBeat = (beat: number) =>
+      scoreX0 + layout.unitsAt(beat) * unitPx;
+    const barlineInset = staffSpace * 0.85;
+    const finalCenterOffset = staffSpace * 0.28;
+    const x = wholeBarCenterX({
+      beatPos: 28,
+      durBeats: 4,
+      beatsPerBar: 4,
+      firstDownbeatBeat: 24,
+      endBeat: 32,
+      xForBeat,
+      barlineInset,
+      barlineInsetFor: () => barlineInset,
+      rightEdgeOffsetPx: finalCenterOffset,
+    });
+    const leftBarline = xForBeat(28) - barlineInset;
+    const finalBarlineCenter = xForBeat(32) - barlineInset + finalCenterOffset;
+    expect(x).not.toBeNull();
+    expect(x ?? 0).toBeCloseTo((leftBarline + finalBarlineCenter) / 2, 6);
+    // Centered, not on the first beat: clear air to both
+    // barlines, and right of the right hand's first note.
+    expect((x ?? 0) - leftBarline).toBeGreaterThan(staffSpace * 2);
+    expect(finalBarlineCenter - (x ?? 0)).toBeGreaterThan(staffSpace * 2);
+    expect(x ?? 0).toBeGreaterThan(xForBeat(28) + staffSpace);
   });
 
   test("values that do not fill their bar are not centered", () => {

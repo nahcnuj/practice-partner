@@ -19,6 +19,8 @@ import {
   FINAL_BARLINE_CENTER_SPACES,
   FINAL_BARLINE_RIGHT_SPACES,
   FINAL_BARLINE_SPACES,
+  FLAG_HEIGHT_SPACES,
+  FLAG_WIDTH_SPACES,
   LEDGER_EXTENSION_SPACES,
   NOTEHEAD_SPACES,
   QUARTER_REST_HEIGHT_SPACES,
@@ -26,6 +28,7 @@ import {
   SCROLL_EDGE_FADE_PX,
   SCROLL_SNAP_PADDING_PX,
   STEM_MAX_SPACES,
+  STEM_TARGET_SPACES,
   TIME_SIG_CENTERS_SPACES,
   TIME_SIG_DIGIT_HEIGHT_SPACES,
   TIME_SIG_DIGIT_STROKE_UNITS,
@@ -34,7 +37,11 @@ import {
   TRACE_CENTER_OFFSET_SPACES,
   TRACE_FINAL_GAP_SPACES,
   TRACE_NEXT_NOTE_GAP_SPACES,
+  TRACE_ALPHA,
   TRACE_REST_GAP_SPACES,
+  TRACE_TAIL_ALPHA,
+  TRACE_TAIL_FADE_SPACES,
+  TRACE_THICKNESS_SPACES,
   accidentalNeeds,
   barNumberX,
   blockRestVertical,
@@ -94,9 +101,9 @@ describe("block rests", () => {
     // whole a little wider and thicker than the half, so
     // size and hanging-versus-sitting together distinguish
     // them at phone size.
-    expect(BLOCK_REST_SPACES.whole.width).toBeCloseTo(1.28);
-    expect(BLOCK_REST_SPACES.whole.height).toBeCloseTo(0.56);
-    expect(BLOCK_REST_SPACES.half.width).toBeCloseTo(1.1);
+    expect(BLOCK_REST_SPACES.whole.width).toBeCloseTo(1.38);
+    expect(BLOCK_REST_SPACES.whole.height).toBeCloseTo(0.52);
+    expect(BLOCK_REST_SPACES.half.width).toBeCloseTo(1.22);
     expect(BLOCK_REST_SPACES.half.height).toBeCloseTo(0.46);
     expect(BLOCK_REST_SPACES.whole.width).toBeGreaterThan(
       BLOCK_REST_SPACES.half.width,
@@ -108,7 +115,7 @@ describe("block rests", () => {
       BLOCK_REST_SPACES.half.height * 2,
     );
     // Each leaves clear air to the opposite line.
-    expect(1 - BLOCK_REST_SPACES.whole.height).toBeGreaterThan(0.4);
+    expect(1 - BLOCK_REST_SPACES.whole.height).toBeGreaterThan(0.45);
     expect(1 - BLOCK_REST_SPACES.half.height).toBeGreaterThan(0.5);
   });
 
@@ -172,22 +179,23 @@ describe("time signature digits", () => {
     const strokeHalf = TIME_SIG_DIGIT_STROKE_UNITS / 250 / 2;
     expect(TIME_SIG_CENTERS_SPACES.upper).toBe(1.0);
     expect(TIME_SIG_CENTERS_SPACES.lower).toBe(3.0);
-    expect(TIME_SIG_DIGIT_HEIGHT_SPACES).toBeGreaterThan(1.8);
-    expect(TIME_SIG_DIGIT_HEIGHT_SPACES).toBeLessThan(1.95);
-    // Inside the halves, stroke included, but filling them.
-    expect(TIME_SIG_CENTERS_SPACES.upper - half - strokeHalf).toBeGreaterThan(0);
-    expect(TIME_SIG_CENTERS_SPACES.upper - half - strokeHalf).toBeLessThan(0.15);
-    expect(TIME_SIG_CENTERS_SPACES.upper + half + strokeHalf).toBeLessThan(2);
-    expect(TIME_SIG_CENTERS_SPACES.lower - half - strokeHalf).toBeGreaterThan(2);
-    // The lower bass digit ends above the bottom line.
-    expect(4 - (TIME_SIG_CENTERS_SPACES.lower + half + strokeHalf)).toBeGreaterThan(0);
-    expect(4 - (TIME_SIG_CENTERS_SPACES.lower + half + strokeHalf)).toBeLessThan(0.15);
-    expect(TIME_SIG_DIGIT_WIDTH_SPACES).toBeGreaterThan(0.95);
-    expect(TIME_SIG_DIGIT_WIDTH_SPACES).toBeLessThan(1.1);
+    expect(TIME_SIG_DIGIT_HEIGHT_SPACES).toBeGreaterThan(1.62);
+    expect(TIME_SIG_DIGIT_HEIGHT_SPACES).toBeLessThan(1.76);
+    // Inside the halves, stroke included, with visible
+    // margin from the outer and middle lines.
+    expect(TIME_SIG_CENTERS_SPACES.upper - half - strokeHalf).toBeGreaterThan(0.1);
+    expect(TIME_SIG_CENTERS_SPACES.upper - half - strokeHalf).toBeLessThan(0.22);
+    expect(TIME_SIG_CENTERS_SPACES.upper + half + strokeHalf).toBeLessThan(1.9);
+    expect(TIME_SIG_CENTERS_SPACES.lower - half - strokeHalf).toBeGreaterThan(2.1);
+    // The lower bass digit ends clearly above the bottom line.
+    expect(4 - (TIME_SIG_CENTERS_SPACES.lower + half + strokeHalf)).toBeGreaterThan(0.1);
+    expect(4 - (TIME_SIG_CENTERS_SPACES.lower + half + strokeHalf)).toBeLessThan(0.22);
+    expect(TIME_SIG_DIGIT_WIDTH_SPACES).toBeGreaterThan(0.98);
+    expect(TIME_SIG_DIGIT_WIDTH_SPACES).toBeLessThan(1.12);
     // The reserve leaves clear air for the bass clef's dots
     // on the left and the first notehead on the right.
     expect(timeSigReserveSpaces(4)).toBeGreaterThan(
-      TIME_SIG_DIGIT_WIDTH_SPACES + 2,
+      TIME_SIG_DIGIT_WIDTH_SPACES + 2.8,
     );
     expect(timeSigReserveSpaces(12)).toBeGreaterThan(timeSigReserveSpaces(4));
   });
@@ -198,11 +206,19 @@ describe("trace centerline", () => {
     expect(TRACE_CENTER_OFFSET_SPACES).toBe(0);
     // Clear air before barlines, the final barline, and rests,
     // kept small so the terminus reads as the sound's end.
-    expect(TRACE_BARLINE_GAP_SPACES).toBeGreaterThanOrEqual(0.28);
-    expect(TRACE_BARLINE_GAP_SPACES).toBeLessThanOrEqual(0.38);
-    expect(TRACE_FINAL_GAP_SPACES).toBeGreaterThanOrEqual(0.32);
-    expect(TRACE_FINAL_GAP_SPACES).toBeLessThanOrEqual(0.45);
-    expect(TRACE_REST_GAP_SPACES).toBeGreaterThanOrEqual(0.78);
+    expect(TRACE_BARLINE_GAP_SPACES).toBeGreaterThanOrEqual(0.32);
+    expect(TRACE_BARLINE_GAP_SPACES).toBeLessThanOrEqual(0.4);
+    expect(TRACE_FINAL_GAP_SPACES).toBeGreaterThanOrEqual(0.36);
+    expect(TRACE_FINAL_GAP_SPACES).toBeLessThanOrEqual(0.44);
+    expect(TRACE_REST_GAP_SPACES).toBeGreaterThanOrEqual(0.88);
+    expect(TRACE_REST_GAP_SPACES).toBeLessThanOrEqual(0.98);
+    expect(TRACE_NEXT_NOTE_GAP_SPACES).toBeGreaterThanOrEqual(0.72);
+    expect(TRACE_NEXT_NOTE_GAP_SPACES).toBeLessThanOrEqual(0.82);
+    // The band and its terminus stay behind the notation.
+    expect(TRACE_THICKNESS_SPACES).toBeLessThan(0.52);
+    expect(TRACE_ALPHA).toBeLessThanOrEqual(0.24);
+    expect(TRACE_TAIL_FADE_SPACES).toBeGreaterThanOrEqual(0.45);
+    expect(TRACE_TAIL_ALPHA).toBeLessThanOrEqual(0.08);
   });
 });
 
@@ -223,9 +239,10 @@ describe("ledger lines", () => {
   });
 
   test("ledger lines extend sufficiently past the head", () => {
-    // A definite half-space past the head on both sides.
-    expect(LEDGER_EXTENSION_SPACES).toBeGreaterThanOrEqual(0.45);
-    expect(LEDGER_EXTENSION_SPACES).toBeLessThanOrEqual(0.6);
+    // A definite extension past the head on both sides,
+    // without sprawling into a staff-line fragment.
+    expect(LEDGER_EXTENSION_SPACES).toBeGreaterThanOrEqual(0.42);
+    expect(LEDGER_EXTENSION_SPACES).toBeLessThanOrEqual(0.5);
     // A white head below the bass staff: every ledger line it
     // needs is drawn, so its pitch can be counted.
     expect(ledgerStepsFor(16, "bass")).toEqual([16]);
@@ -386,40 +403,48 @@ describe("notehead family", () => {
       NOTEHEAD_SPACES.whole,
     ]) {
       expect(head.height).toBeGreaterThan(0.95);
-      expect(head.height).toBeLessThan(1.05);
+      expect(head.height).toBeLessThan(1.08);
     }
     expect(NOTEHEAD_SPACES.black.width).toBeCloseTo(1.1, 1);
     expect(NOTEHEAD_SPACES.void.width).toBeGreaterThan(
       NOTEHEAD_SPACES.black.width,
     );
-    expect(NOTEHEAD_SPACES.void.width).toBeLessThan(1.25);
+    expect(NOTEHEAD_SPACES.void.width).toBeGreaterThan(1.15);
+    expect(NOTEHEAD_SPACES.void.width).toBeLessThan(1.28);
     expect(NOTEHEAD_SPACES.whole.width).toBeGreaterThan(
       NOTEHEAD_SPACES.void.width,
     );
-    expect(NOTEHEAD_SPACES.whole.width).toBeLessThan(1.5);
+    expect(NOTEHEAD_SPACES.whole.width).toBeGreaterThan(1.4);
+    expect(NOTEHEAD_SPACES.whole.width).toBeLessThan(1.52);
   });
 });
 
 describe("stem length and direction", () => {
   test("inward stems stop well short of the other staff", () => {
     expect(STEM_MAX_SPACES).toBeCloseTo(3.5);
-    // A left-hand stem-up ends at step 27.5, 1.25 spaces
-    // below the treble bottom line (30) — it must not reach
-    // that line. A treble stem-down mirrors it at 28.5,
-    // 1.25 spaces above the bass top line (26).
-    expect(stemLimitStep("bass", false)).toBe(27.5);
-    expect(stemLimitStep("treble", true)).toBe(28.5);
-    expect((30 - (stemLimitStep("bass", false) ?? 30)) / 2).toBeCloseTo(1.25);
-    expect(((stemLimitStep("treble", true) ?? 26) - 26) / 2).toBeCloseTo(1.25);
+    // A left-hand stem-up ends at step 27, the space above
+    // the bass top line — half a space past its own staff,
+    // 1.5 spaces below the treble bottom line (30). A
+    // treble stem-down mirrors it at step 29, half a space
+    // below the treble bottom line, 1.5 spaces above the
+    // bass top line (26). No tip stands more than half a
+    // space past its own staff's outer line (issue #19).
+    expect(stemLimitStep("bass", false)).toBe(27);
+    expect(stemLimitStep("treble", true)).toBe(29);
+    expect((30 - (stemLimitStep("bass", false) ?? 30)) / 2).toBeCloseTo(1.5);
+    expect(((stemLimitStep("treble", true) ?? 26) - 26) / 2).toBeCloseTo(1.5);
     // A bass C3 (step 21, just below its middle line) still
-    // gets a stem of over 3 spaces.
-    expect(((stemLimitStep("bass", false) ?? 21) - 21) / 2).toBeGreaterThan(3);
+    // gets a 3-space stem, and a treble B4 (step 34, on the
+    // middle line) a 2.5-space one.
+    expect(((stemLimitStep("bass", false) ?? 21) - 21) / 2).toBeCloseTo(3);
+    expect((34 - (stemLimitStep("treble", true) ?? 34)) / 2).toBeCloseTo(2.5);
     expect(stemLimitStep("treble", false)).toBeNull();
     expect(stemLimitStep("bass", true)).toBeNull();
   });
 
   test("a chord's whole stem stays at the 3.5-space cap", () => {
-    expect(stemExtensionSpaces(0)).toBeCloseTo(3.5);
+    expect(STEM_TARGET_SPACES).toBeLessThan(STEM_MAX_SPACES);
+    expect(stemExtensionSpaces(0)).toBeCloseTo(STEM_TARGET_SPACES);
     expect(stemExtensionSpaces(1)).toBeCloseTo(2.5);
     expect(2 + stemExtensionSpaces(2)).toBeCloseTo(3.5);
     // Only a chord spanning nearly the cap keeps a stub.
@@ -428,10 +453,11 @@ describe("stem length and direction", () => {
 
   test("beam stems cluster near one length, capped at 3.5", () => {
     // Stem-down pair a third apart (staffSpace 14): slant is
-    // shallow, and both stems land between 2.9 and 3.5
+    // shallow, and both stems land between 2.35 and 3.5
     // spaces instead of one pole and one stub.
-    expect(Math.abs(beamSlantSpaces(2))).toBeLessThanOrEqual(0.35);
-    expect(Math.abs(beamSlantSpaces(7))).toBeLessThanOrEqual(0.35);
+    expect(Math.abs(beamSlantSpaces(2))).toBeLessThanOrEqual(0.3);
+    expect(Math.abs(beamSlantSpaces(7))).toBeGreaterThan(0.45);
+    expect(Math.abs(beamSlantSpaces(7))).toBeLessThanOrEqual(0.65);
     expect(beamSlantSpaces(0)).toBe(0);
     const staffSpace = 14;
     const slantPx = beamSlantSpaces(-2) * staffSpace;
@@ -451,9 +477,9 @@ describe("stem length and direction", () => {
     );
     for (const length of lengths) {
       expect(length).toBeLessThanOrEqual(3.5 + 1e-6);
-      expect(length).toBeGreaterThan(2.65);
+      expect(length).toBeGreaterThan(2.35);
     }
-    expect(Math.abs((lengths[0] ?? 0) - (lengths[1] ?? 0))).toBeLessThan(1.4);
+    expect(Math.abs((lengths[0] ?? 0) - (lengths[1] ?? 0))).toBeLessThan(0.85);
     // The inward limit is hard: no stem end past it, even
     // when the desired beam sits beyond.
     const limited = beamStartY({
@@ -483,7 +509,7 @@ describe("stem length and direction", () => {
       const length =
         (column.farthestY - (upBeamY + upSlant * column.t)) / staffSpace;
       expect(length).toBeLessThanOrEqual(3.5 + 1e-6);
-      expect(length).toBeGreaterThan(2.65);
+      expect(length).toBeGreaterThan(2.35);
     }
   });
 
@@ -519,16 +545,53 @@ describe("stem length and direction", () => {
   });
 });
 
+describe("beam stem-length variation and flags", () => {
+  test("a wide beamed interval does not fan into pole and stub", () => {
+    const staffSpace = 14;
+    // Stem-down columns a fourth apart in staff position:
+    // the beam slant and placement together keep both stems
+    // under the cap and much closer than the pitch span.
+    const slantPx = beamSlantSpaces(-4) * staffSpace;
+    const columns = [
+      { nearestY: 112, farthestY: 112, t: 0 },
+      { nearestY: 84, farthestY: 84, t: 1 },
+    ];
+    const beamY = beamStartY({
+      columns,
+      stemDown: true,
+      slantPx,
+      limitY: 112 + staffSpace * 4,
+      staffSpace,
+    });
+    const lengths = columns.map(
+      (column) => (beamY + slantPx * column.t - column.farthestY) / staffSpace,
+    );
+    for (const length of lengths) {
+      expect(length).toBeLessThanOrEqual(STEM_MAX_SPACES + 1e-6);
+      expect(length).toBeGreaterThan(1.8);
+    }
+    expect(Math.abs((lengths[0] ?? 0) - (lengths[1] ?? 0))).toBeLessThan(1.65);
+  });
+
+  test("a lone flag has a natural open proportion", () => {
+    expect(FLAG_WIDTH_SPACES).toBeGreaterThan(0.8);
+    expect(FLAG_WIDTH_SPACES).toBeLessThan(0.92);
+    expect(FLAG_HEIGHT_SPACES).toBeGreaterThan(1.95);
+    expect(FLAG_HEIGHT_SPACES).toBeLessThan(2.12);
+  });
+});
+
 describe("quarter rest size", () => {
-  test("standard proportion, not too large", () => {
-    // Slim enough that the sign's outline does not collapse,
-    // and no larger than the standard quarter rest.
-    expect(QUARTER_REST_WIDTH_SPACES).toBeGreaterThan(0.58);
-    expect(QUARTER_REST_WIDTH_SPACES).toBeLessThan(0.7);
-    expect(QUARTER_REST_HEIGHT_SPACES).toBeGreaterThan(2.1);
-    expect(QUARTER_REST_HEIGHT_SPACES).toBeLessThan(2.35);
+  test("standard proportion, readable beside a quarter note", () => {
+    // The engraved sign, about 0.74 x 2.45 spaces: readable
+    // beside a quarter note without being enlarged into a
+    // competing mark.
+    expect(QUARTER_REST_WIDTH_SPACES).toBeGreaterThan(0.7);
+    expect(QUARTER_REST_WIDTH_SPACES).toBeLessThan(0.8);
+    expect(QUARTER_REST_HEIGHT_SPACES).toBeGreaterThan(2.38);
+    expect(QUARTER_REST_HEIGHT_SPACES).toBeLessThan(2.52);
     // Centered on the middle line, clear of the outer lines.
-    expect(QUARTER_REST_HEIGHT_SPACES / 2).toBeLessThan(1.25);
+    expect(QUARTER_REST_HEIGHT_SPACES / 2).toBeLessThan(1.35);
   });
 });
 
@@ -607,7 +670,8 @@ describe("bar numbers and scroll resting places", () => {
     // snap resting place the barline and the number just
     // inside it sit clear of the fade.
     expect(SCROLL_EDGE_FADE_PX).toBeLessThanOrEqual(24);
-    expect(BAR_NUMBER_OFFSET_PX).toBeLessThanOrEqual(2);
+    expect(BAR_NUMBER_OFFSET_PX).toBeGreaterThanOrEqual(2);
+    expect(BAR_NUMBER_OFFSET_PX).toBeLessThanOrEqual(4);
     expect(SCROLL_SNAP_PADDING_PX).toBeGreaterThan(SCROLL_EDGE_FADE_PX);
     expect(
       SCROLL_SNAP_PADDING_PX + BAR_NUMBER_OFFSET_PX,
@@ -656,11 +720,13 @@ describe("final and whole-rest bar widths", () => {
   });
 
   test("the final barline is a clear thin-plus-thick pair", () => {
-    expect(FINAL_BARLINE_SPACES.thin).toBeGreaterThanOrEqual(0.1);
+    expect(FINAL_BARLINE_SPACES.thin).toBeGreaterThanOrEqual(0.14);
+    expect(FINAL_BARLINE_SPACES.thin).toBeLessThanOrEqual(0.18);
     expect(FINAL_BARLINE_SPACES.thick).toBeGreaterThanOrEqual(
       FINAL_BARLINE_SPACES.thin * 3,
     );
-    expect(FINAL_BARLINE_SPACES.gap).toBeGreaterThanOrEqual(0.3);
+    expect(FINAL_BARLINE_SPACES.gap).toBeGreaterThanOrEqual(0.28);
+    expect(FINAL_BARLINE_SPACES.gap).toBeLessThanOrEqual(0.34);
     expect(FINAL_BARLINE_RIGHT_SPACES).toBeCloseTo(
       FINAL_BARLINE_SPACES.thin / 2 +
         FINAL_BARLINE_SPACES.gap +
