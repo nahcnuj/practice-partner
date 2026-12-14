@@ -49,6 +49,11 @@ type PracticeMode,
 
 export const SIDE_CHAT_ID = "da400e8e-afa4-4688-bc92-59674435ab3b";
 
+// The player's timezone, used for the summary date and the
+// relay cron schedule. Installers replace this one value (and
+// SIDE_CHAT_ID above) with their own; see README step 3.
+export const TIME_ZONE = "Asia/Tokyo";
+
 export interface ShareSession {
 id: number;
 mode: PracticeMode;
@@ -105,7 +110,7 @@ options: { test?: boolean} = {},
 const shape = interpretPracticeShape(session);
 const observation = musicalObservation(session.pitchContour, session.mode);
 const dateLabel = session.createdAt.toLocaleString("ja-JP", {
-timeZone: "Asia/Tokyo",
+timeZone: TIME_ZONE,
 month: "numeric",
 day: "numeric",
 hour: "numeric",
@@ -136,7 +141,7 @@ const message = [
 options.test
 ? "「練習相手」スペースから、サイドチャットへの送信経路のテストです。"
 : "「練習相手」スペースで、ユーザーが「チャットで話す」ボタンを押し、練習の要約をサイドチャットで話したいと依頼しました。",
-"あなたの仕事は、この要約をサイドチャットへ実際に届けることです。手順: (1) chatへ指示を送るツールがあれば、chat_id: " + SIDE_CHAT_ID + " へ下の「渡す内容」を渡し、このサイドチャットでユーザーに短く声をかけて会話を始めるよう指示してください。(2) そのツールがなければ（過去の試行ではchatは一覧・閲覧のみでした）、cron.add で即時実行の1回限りジョブを作ってください: id は \"practice-chat-share-\" + attemptId、mode: \"task\", enabled: true、predicted_connector_permissions: []、schedule: {kind: \"runonce\", at: 現在時刻の1分前（YYYY-MM-DDTHH:MM、過去時刻は即時実行されます）, timezone: \"Asia/Tokyo\", timing: \"exact\"}、delivery: [{chat_id: \"" + SIDE_CHAT_ID + "\"}]、body には「下の内容をもとに、このチャットでユーザーに短く声をかけて会話を始めてください。無言で作業を始めないでください」と「渡す内容」と「話し方の注意」をそのまま含めてください。ジョブの実行結果がこのサイドチャットへ配送されます。(3) どちらかで送れたら、このスペースの confirmChatShare アクションを attemptId: \"" + attemptId + "\"、delivered: true、detail: 使った経路（chat-instruction か cron-delivery）で呼び出してください。送れなければ delivered: false、detail: 失敗の理由で呼び出してください。最終回答だけでは届きません。必ず上記のどちらかを実行してください。",
+"あなたの仕事は、この要約をサイドチャットへ実際に届けることです。手順: (1) chatへ指示を送るツールがあれば、chat_id: " + SIDE_CHAT_ID + " へ下の「渡す内容」を渡し、このサイドチャットでユーザーに短く声をかけて会話を始めるよう指示してください。(2) そのツールがなければ（過去の試行ではchatは一覧・閲覧のみでした）、cron.add で即時実行の1回限りジョブを作ってください: id は \"practice-chat-share-\" + attemptId、mode: \"task\", enabled: true、predicted_connector_permissions: []、schedule: {kind: \"runonce\", at: 現在時刻の1分前（YYYY-MM-DDTHH:MM、過去時刻は即時実行されます）, timezone: \"" + TIME_ZONE + "\", timing: \"exact\"}、delivery: [{chat_id: \"" + SIDE_CHAT_ID + "\"}]、body には「下の内容をもとに、このチャットでユーザーに短く声をかけて会話を始めてください。無言で作業を始めないでください」と「渡す内容」と「話し方の注意」をそのまま含めてください。ジョブの実行結果がこのサイドチャットへ配送されます。(3) どちらかで送れたら、このスペースの confirmChatShare アクションを attemptId: \"" + attemptId + "\"、delivered: true、detail: 使った経路（chat-instruction か cron-delivery）で呼び出してください。送れなければ delivered: false、detail: 失敗の理由で呼び出してください。最終回答だけでは届きません。必ず上記のどちらかを実行してください。",
 `渡す内容:\n${summary}`,
 "話し方の注意（渡す内容に含めてください）: 要約をそのまま貼り直すのではなく、隣で聴いていた相手として会話を始める。曲名があればその名前で呼ぶ。「通しで弾けたね」のような確認はスペースで済んでいるので、チャットで繰り返さない。通して弾いただけでは練習にはなっていないので、提案した次の一手（引っかかった部分を取り出す、片手ずつ確かめる、テンポを落とす、など）の感触を聞く、どこが引っかかったか聞くなど、練習に変える話から始める。場所に触れるなら記譜の小節番号で言う（例:「第38小節あたり」）。「後半で高いほうへ上がっていくところ」のような番号のない場所の言い方だけで済ませず、小節番号の材料がない場所は推測して番号を作らない。音名の羅列を感想にしない。数字はマイク音から端末が読み取った近似で、正確な採譜ではない。間違えた箇所は断定しない。点数や採点はしない。練習で区切って止まる・間が空くのは普通なので、そこを指摘しない。記録の編集や削除はしない。",
 ].join("\n\n");

@@ -23,7 +23,7 @@
 // with fetch/spawn replaced by doubles; actions.ts wires it to
 // the database, fetch, and ctx.agent.spawnTask.
 
-import { SIDE_CHAT_ID, type SpawnFn } from "./chat-share";
+import { SIDE_CHAT_ID, TIME_ZONE, type SpawnFn } from "./chat-share";
 import { APP_VERSION, UPDATE_REPO_URL } from "./version";
 
 /** Parse "1.2.3" (an optional leading v is tolerated). */
@@ -143,7 +143,7 @@ function relayInstructions(attemptId: string, body: string): string {
       SIDE_CHAT_ID +
       " へ下の「渡す内容」を渡し、そのサイドチャットで実行するよう指示してください。(2) そのツールがなければ（過去の試行ではchatは一覧・閲覧のみでした）、cron.add で即時実行の1回限りジョブを作ってください: id は \"practice-update-\" + \"" +
       attemptId +
-      "\"、mode: \"task\"、enabled: true、predicted_connector_permissions: []、schedule: {kind: \"runonce\", at: 現在時刻の1分前（YYYY-MM-DDTHH:MM、過去時刻は即時実行されます）, timezone: \"Asia/Tokyo\", timing: \"exact\"}、delivery: [{chat_id: \"" +
+      "\"、mode: \"task\"、enabled: true、predicted_connector_permissions: []、schedule: {kind: \"runonce\", at: 現在時刻の1分前（YYYY-MM-DDTHH:MM、過去時刻は即時実行されます）, timezone: \"" + TIME_ZONE + "\", timing: \"exact\"}、delivery: [{chat_id: \"" +
       SIDE_CHAT_ID +
       "\"}]、body には「渡す内容」をそのまま含めてください。ジョブの実行結果がこのサイドチャットへ配送されます。(3) どちらかで送れたら、このスペースの confirmUpdateRequest アクションを attemptId: \"" +
       attemptId +

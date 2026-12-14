@@ -69,14 +69,16 @@ clone 先は作業用であり、Space 本体は手順 4 で作られる。
    再利用し、毎回新規作成しない。
 2. clone した `server/src/chat-share.ts` の定数
    `SIDE_CHAT_ID` の値を、その `chat_id` に書き換える。
-3. 同じファイル内の `Asia/Tokyo`（2か所）は作者のタイムゾーン。
-   利用者のタイムゾーンが違う場合は、利用者のものを IANA 形式
-   （例: `Europe/London`）で書き換える。利用者のタイムゾーンが
-   文脈から分からなければ利用者に聞く。
-4. 差し替え後、`grep -n SIDE_CHAT_ID server/src/chat-share.ts` と
-   `grep -n "Asia/Tokyo" server/src/chat-share.ts` で、新しい
-   `chat_id` になっていること・旧タイムゾーンが残っていないこと
-   （利用者が日本時間なら残っていてよい）を確認する。
+3. 同じファイル内の定数 `TIME_ZONE`（`Asia/Tokyo`）は作者の
+   タイムゾーン。利用者のタイムゾーンが違う場合は、利用者の
+   ものを IANA 形式（例: `Europe/London`）で書き換える。
+   利用者のタイムゾーンが文脈から分からなければ利用者に聞く。
+   差し替えるのはこの1か所だけで、「チャットで話す」も
+   自動アップデートの依頼もここを参照する。
+4. 差し替え後、`grep -n "SIDE_CHAT_ID =" server/src/chat-share.ts`
+   と `grep -n "TIME_ZONE =" server/src/chat-share.ts` で、
+   新しい `chat_id` と利用者のタイムゾーンになっていることを
+   確認する。
 5. 書き換えた clone を上流リポジトリへ push しないこと
    （`chat_id` は導入先だけのもの）。
 
