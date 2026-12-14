@@ -28,6 +28,17 @@ type ShareAttempt,
 type ShareStore,
 type TaskLifecycle,
 } from "./chat-share";
+import {
+  confirmUpdateRequest as confirmUpdateAttempt,
+  decideUpdate,
+  isNewerVersion,
+  isNoticeAttempt,
+  parseManifest,
+  startUpdateRequest,
+  type UpdateRequestAttempt,
+  type UpdateRequestStore,
+} from "./update";
+import { APP_VERSION, UPDATE_MANIFEST_URL } from "./version";
 
 const modeSchema = z.enum(["piano", "band", "voice", "other"]);
 
@@ -323,6 +334,236 @@ function shareStore(ctx: Ctx): ShareStore {
       return attempt;
     },
   };
+}
+
+// --- Auto-update (update.ts) ------------------------------------
+//
+// The Space checks version.json in the distribution repository
+// (on open, throttled to once per CHECK_INTERVAL_MS, and daily
+// from a scheduled checkForUpdate so it notices even when never
+// opened). A newer version shows a banner; with auto-update on
+// (the default) the update is requested from the side chat
+// without a tap, otherwise the side chat is told once and the
+// banner button requests it. The update itself is performed by
+// the Muse in the side chat following the repository README —
+// a Space cannot rewrite its own source.
+
+const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+const updateStateShape = z.object({
+  currentVersion: z.string(),
+  latestVersion: z.string().nullable(),
+  notes: z.string().nullable(),
+  updateAvailable: z.boolean(),
+  autoUpdate: z.boolean(),
+  lastCheckedAt: z.string().nullable(),
+  checkError: z.string().nullable(),
+  request: z
+    .object({
+      attemptId: z.string(),
+      toVersion: z.string(),
+      status: z.enum(["pending", "delivered", "failed"]),
+      detail: z.string().nullable(),
+    })
+    .nullable(),
+});
+
+type UpdateState = z.infer<typeof updateStateShape>;
+
+async function readSettings(ctx: Ctx): Promise<Map<string, string>> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db.select().from(schema.appSettings);
+  return new Map(rows.map((row) => [row.key, row.value]));
+}
+
+async function writeSettings(
+  ctx: Ctx,
+  entries: Record<string, string | null>,
+): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  for (const [key, value] of Object.entries(entries)) {
+    if (value == null) {
+      await db.delete(schema.appSettings).where(eq(schema.appSettings.key, key));
+    } else {
+      const [existing] = await db
+        .select()
+        .from(schema.appSettings)
+        .where(eq(schema.appSettings.key, key))
+        .limit(1);
+      if (existing) {
+        await db
+          .update(schema.appSettings)
+          .set({ value, updatedAt: new Date() })
+          .where(eq(schema.appSettings.key, key));
+      } else {
+        await db.insert(schema.appSettings).values({ key, value });
+      }
+    }
+  }
+}
+
+function updateRequestStore(ctx: Ctx): UpdateRequestStore {
+  const db = ctx.db<typeof schema>();
+  const toAttempt = (
+    row: typeof schema.updateRequests.$inferSelect,
+  ): UpdateRequestAttempt => ({
+    attemptId: row.attemptId,
+    fromVersion: row.fromVersion,
+    toVersion: row.toVersion,
+    taskId: row.taskId,
+    status: row.status,
+    detail: row.detail,
+    createdAtMs: row.createdAt.getTime(),
+  });
+  return {
+    async insert(attempt) {
+      await db.insert(schema.updateRequests).values({
+        attemptId: attempt.attemptId,
+        fromVersion: attempt.fromVersion,
+        toVersion: attempt.toVersion,
+        taskId: attempt.taskId,
+        status: attempt.status,
+        detail: attempt.detail,
+      });
+    },
+    async update(attemptId, patch) {
+      await db
+        .update(schema.updateRequests)
+        .set({ ...patch, updatedAt: new Date() })
+        .where(eq(schema.updateRequests.attemptId, attemptId));
+    },
+    async get(attemptId) {
+      const [row] = await db
+        .select()
+        .from(schema.updateRequests)
+        .where(eq(schema.updateRequests.attemptId, attemptId))
+        .limit(1);
+      return row ? toAttempt(row) : null;
+    },
+    async latestForVersion(toVersion) {
+      const [row] = await db
+        .select()
+        .from(schema.updateRequests)
+        .where(eq(schema.updateRequests.toVersion, toVersion))
+        .orderBy(desc(schema.updateRequests.createdAt))
+        .limit(1);
+      return row ? toAttempt(row) : null;
+    },
+  };
+}
+
+async function buildUpdateState(ctx: Ctx): Promise<UpdateState> {
+  const settings = await readSettings(ctx);
+  const latestVersion = settings.get("update.latestVersion") ?? null;
+  const updateAvailable =
+    latestVersion != null && isNewerVersion(latestVersion, APP_VERSION);
+  let request: UpdateState["request"] = null;
+  if (updateAvailable && latestVersion) {
+    const attempt = await updateRequestStore(ctx).latestForVersion(latestVersion);
+    // A notice attempt is not an update request; don't show it
+    // as one.
+    if (attempt && !isNoticeAttempt(attempt)) {
+      request = {
+        attemptId: attempt.attemptId,
+        toVersion: attempt.toVersion,
+        status: attempt.status,
+        detail: attempt.detail,
+      };
+    }
+  }
+  return {
+    currentVersion: APP_VERSION,
+    latestVersion,
+    notes: settings.get("update.latestNotes") ?? null,
+    updateAvailable,
+    // Auto-update is on unless the player turned it off.
+    autoUpdate: settings.get("update.auto") !== "0",
+    lastCheckedAt: settings.get("update.lastCheckedAt") ?? null,
+    checkError: settings.get("update.checkError") ?? null,
+    request,
+  };
+}
+
+/**
+ * Fetch the manifest, remember the result, and act on it:
+ * auto-request the update, or tell the side chat once. A failed
+ * fetch only records the error — it never invents a version and
+ * never clears a previously seen one.
+ */
+async function runUpdateCheck(ctx: Ctx, force: boolean): Promise<UpdateState> {
+  const settings = await readSettings(ctx);
+  const lastCheckedAt = settings.get("update.lastCheckedAt");
+  if (
+    !force &&
+    lastCheckedAt &&
+    Date.now() - Date.parse(lastCheckedAt) < UPDATE_CHECK_INTERVAL_MS
+  ) {
+    return buildUpdateState(ctx);
+  }
+  let manifest = null;
+  let checkError: string | null = null;
+  try {
+    const response = await fetch(UPDATE_MANIFEST_URL, {
+      headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) {
+      checkError = `確認できなかった（HTTP ${response.status}）`;
+    } else {
+      manifest = parseManifest(await response.text());
+      if (!manifest) checkError = "新しいバージョンの情報を読めなかった";
+    }
+  } catch {
+    checkError = "確認できなかった（通信エラー）";
+  }
+  const nowIso = new Date().toISOString();
+  if (!manifest) {
+    await writeSettings(ctx, {
+      "update.lastCheckedAt": nowIso,
+      "update.checkError": checkError,
+    });
+    return buildUpdateState(ctx);
+  }
+  await writeSettings(ctx, {
+    "update.lastCheckedAt": nowIso,
+    "update.checkError": null,
+    "update.latestVersion": manifest.version,
+    "update.latestNotes": manifest.notes,
+  });
+
+  const store = updateRequestStore(ctx);
+  const existing = await store.latestForVersion(manifest.version);
+  const decision = decideUpdate({
+    currentVersion: APP_VERSION,
+    latestVersion: manifest.version,
+    autoUpdate: settings.get("update.auto") !== "0",
+    notifiedVersion: settings.get("update.notifiedVersion") ?? null,
+    hasActiveRequest:
+      existing != null &&
+      existing.status !== "failed" &&
+      !isNoticeAttempt(existing),
+  });
+  if (decision === "auto-request" || decision === "notify") {
+    const result = await startUpdateRequest(
+      {
+        store,
+        spawn: (message, options) => ctx.agent.spawnTask(message, options),
+        now: () => Date.now(),
+        random: () => Math.random().toString(36).slice(2, 8),
+      },
+      {
+        toVersion: manifest.version,
+        notes: manifest.notes,
+        kind: decision === "notify" ? "notice" : "update",
+        automatic: decision === "auto-request",
+      },
+    );
+    if (result.ok && decision === "notify") {
+      await writeSettings(ctx, { "update.notifiedVersion": manifest.version });
+    }
+    ctx.invalidateQueries();
+  }
+  return buildUpdateState(ctx);
 }
 
 export const Actions = {
@@ -964,6 +1205,169 @@ export const Actions = {
         rederived: true,
         error: null,
       };
+    },
+  }),
+
+  // Auto-update check. The client calls this on open (throttled
+  // server-side) and a daily schedule calls it with force, so a
+  // new release is noticed even if the Space is never opened.
+  // With auto-update on, finding a newer version requests the
+  // update from the side chat immediately; otherwise the side
+  // chat is told once per version.
+  checkForUpdate: defineAction({
+    description:
+      "Checks the distribution repository for a newer version of this Space and, when auto-update is on, requests the update from the side chat; run daily by schedule and on open.",
+    request: z.object({
+      force: z.boolean().default(false),
+    }),
+    response: z.object({ state: updateStateShape }),
+    async handler(ctx, args) {
+      return { state: await runUpdateCheck(ctx, args.force) };
+    },
+  }),
+
+  getUpdateState: defineAction({
+    description:
+      "Reports the installed version, the newest version seen, and the auto-update setting without fetching anything.",
+    request: z.object({}),
+    response: z.object({ state: updateStateShape }),
+    async handler(ctx) {
+      return { state: await buildUpdateState(ctx) };
+    },
+  }),
+
+  setAutoUpdate: defineAction({
+    description:
+      "Turns automatic updating on or off; turning it on checks right away and requests a pending update if one is waiting.",
+    request: z.object({ enabled: z.boolean() }),
+    response: z.object({ state: updateStateShape }),
+    async handler(ctx, args) {
+      await writeSettings(ctx, { "update.auto": args.enabled ? "1" : "0" });
+      ctx.invalidateQueries();
+      // Turning it on with an update already waiting should not
+      // need another tap: check (forced) and let the decision
+      // start the request.
+      return {
+        state: args.enabled
+          ? await runUpdateCheck(ctx, true)
+          : await buildUpdateState(ctx),
+      };
+    },
+  }),
+
+  // Manual request from the banner button. Re-checks first so a
+  // stale banner cannot request a version that is no longer the
+  // newest, then hands the request to the side chat.
+  requestUpdate: defineAction({
+    description:
+      "Requests updating this Space to the newest released version via the side chat, preserving practice records.",
+    request: z.object({}),
+    response: z.object({
+      ok: z.boolean(),
+      attemptId: z.string().nullable(),
+      error: z.string().nullable(),
+      state: updateStateShape,
+    }),
+    async handler(ctx) {
+      const state = await runUpdateCheck(ctx, true);
+      if (!state.updateAvailable || !state.latestVersion) {
+        return {
+          ok: false,
+          attemptId: null,
+          error: "今のバージョンが最新だよ。",
+          state,
+        };
+      }
+      const result = await startUpdateRequest(
+        {
+          store: updateRequestStore(ctx),
+          spawn: (message, options) => ctx.agent.spawnTask(message, options),
+          now: () => Date.now(),
+          random: () => Math.random().toString(36).slice(2, 8),
+        },
+        { toVersion: state.latestVersion, notes: state.notes, kind: "update" },
+      );
+      ctx.invalidateQueries();
+      return {
+        ok: result.ok,
+        attemptId: result.attemptId,
+        error: result.error,
+        state: await buildUpdateState(ctx),
+      };
+    },
+  }),
+
+  // Called by the relay agent once the request (or notice) has
+  // reached the side chat — the same confirmation contract as
+  // confirmChatShare.
+  confirmUpdateRequest: defineAction({
+    description:
+      "Records whether an update request or new-version notice actually reached the side chat; called by the background relay agent.",
+    request: z.object({
+      attemptId: z.string().min(1).max(120),
+      delivered: z.boolean(),
+      detail: z.string().trim().max(300).nullable().default(null),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const ok = await confirmUpdateAttempt(
+        updateRequestStore(ctx),
+        args.attemptId,
+        args.delivered,
+        args.detail,
+      );
+      if (ok) ctx.invalidateQueries();
+      return { ok };
+    },
+  }),
+
+  getUpdateRequestStatus: defineAction({
+    description:
+      "Reports whether an update request is still being handed over, delivered to the side chat, or failed.",
+    request: z.object({
+      attemptId: z.string().min(1).max(120),
+    }),
+    response: z.object({
+      status: z.enum(["pending", "delivered", "failed", "unknown"]),
+      detail: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const store = updateRequestStore(ctx);
+      const attempt = await store.get(args.attemptId);
+      let taskStatus: TaskLifecycle = null;
+      if (attempt?.status === "pending" && attempt.taskId) {
+        try {
+          const task = await ctx.agent.status(attempt.taskId);
+          taskStatus = task.status;
+        } catch {
+          // Status lookup is best-effort; the timeout still applies.
+        }
+      }
+      // Same pending resolution as a chat share: a failed or
+      // vanished relay task fails the attempt so the UI can
+      // offer a retry; a completed one stays pending while the
+      // handoff is confirmed.
+      const resolved = resolveShareStatus(
+        attempt
+          ? {
+              attemptId: attempt.attemptId,
+              sessionId: 0,
+              taskId: attempt.taskId,
+              status: attempt.status,
+              detail: attempt.detail,
+              createdAtMs: attempt.createdAtMs,
+            }
+          : null,
+        taskStatus,
+        Date.now(),
+      );
+      if (resolved.persistFailed && attempt) {
+        await store.update(attempt.attemptId, {
+          status: "failed",
+          detail: resolved.detail,
+        });
+      }
+      return { status: resolved.status, detail: resolved.detail };
     },
   }),
 

@@ -37,6 +37,7 @@ type SongMeter = NonNullable<
   ApiResponse<typeof api, "listSessions">["songs"][number]["meter"]
 >;
 type ShareState = "idle" | "sending" | "sent" | "error";
+type UpdateState = ApiResponse<typeof api, "checkForUpdate">["state"];
 // Debug recording lifecycle, shown on screen whenever it is not idle
 // so it is always clear whether the microphone audio is being kept.
 type RecordingState =
@@ -165,6 +166,14 @@ export function App() {
   const recordingsQuery = useQuery({
     queryKey: ["recordings"],
     queryFn: () => api.listRecordings({ limit: 50 }),
+  });
+  // Update check on open; the server throttles the actual fetch
+  // and a daily schedule checks even when the Space stays closed.
+  const updateQuery = useQuery({
+    queryKey: ["update"],
+    queryFn: () => api.checkForUpdate({ force: false }),
+    staleTime: 60 * 60 * 1000,
+    retry: false,
   });
   const recordings = recordingsQuery.data?.recordings ?? [];
   const sessions = sessionsQuery.data?.sessions ?? [];
@@ -1676,9 +1685,18 @@ export function App() {
                   </ul>
                 </div>
               )}
+
+              {updateQuery.data && <UpdateSettings state={updateQuery.data.state} />}
             </section>
           )}
         </OneScreen.Fill>
+
+        {updateQuery.data && (
+          <UpdateBanner
+            state={updateQuery.data.state}
+            busy={phase === "listening" || phase === "requesting" || phase === "thinking"}
+          />
+        )}
 
         <nav
           className="mx-auto grid w-full max-w-xl shrink-0 grid-cols-2 gap-2 py-2"
@@ -1707,6 +1725,267 @@ export function App() {
         </nav>
       </OneScreen>
     </div>
+  );
+}
+
+// --- Auto-update -------------------------------------------------
+//
+// The server notices a newer release (on open and daily by
+// schedule); this banner is where the player sees it. With
+// auto-update on, the request has usually already been sent by
+// the time the banner appears, so it reports that instead of
+// asking for a tap. The update itself is done by the Muse in
+// the side chat, preserving records — the banner only requests
+// it and follows the handoff, like 「チャットで話す」.
+
+function useUpdateRequest(state: UpdateState) {
+  const queryClient = useQueryClient();
+  const [phase, setPhase] = useState<"idle" | "sending" | "sent" | "error">(
+    state.request?.status === "delivered"
+      ? "sent"
+      : state.request?.status === "pending"
+        ? "sending"
+        : "idle",
+  );
+  const [error, setError] = useState<string | null>(null);
+  const timerRef = useRef<number | null>(null);
+
+  const poll = useCallback(
+    (attemptId: string) => {
+      if (timerRef.current != null) window.clearInterval(timerRef.current);
+      const startedAt = Date.now();
+      timerRef.current = window.setInterval(() => {
+        if (Date.now() - startedAt > 600_000) {
+          if (timerRef.current != null) window.clearInterval(timerRef.current);
+          timerRef.current = null;
+          setPhase("error");
+          setError("届いたかどうか確認できなかった。もう一度頼めるよ。");
+          return;
+        }
+        api
+          .getUpdateRequestStatus({ attemptId })
+          .then((status) => {
+            if (status.status === "delivered") {
+              if (timerRef.current != null) window.clearInterval(timerRef.current);
+              timerRef.current = null;
+              setPhase("sent");
+              void queryClient.invalidateQueries({ queryKey: ["update"] });
+            } else if (status.status === "failed" || status.status === "unknown") {
+              if (timerRef.current != null) window.clearInterval(timerRef.current);
+              timerRef.current = null;
+              setPhase("error");
+              setError("アップデートを頼めなかったみたい。もう一度試してみて。");
+              void queryClient.invalidateQueries({ queryKey: ["update"] });
+            }
+          })
+          .catch(() => undefined);
+      }, 3000);
+    },
+    [queryClient],
+  );
+
+  // A request the server already started (auto-update) is
+  // followed from here so the banner can say when it lands.
+  const pendingAttemptId =
+    state.request?.status === "pending" ? state.request.attemptId : null;
+  useEffect(() => {
+    if (pendingAttemptId) {
+      setPhase("sending");
+      poll(pendingAttemptId);
+    }
+    return () => {
+      if (timerRef.current != null) window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    };
+  }, [pendingAttemptId, poll]);
+
+  const request = useCallback(() => {
+    setPhase("sending");
+    setError(null);
+    api
+      .requestUpdate({})
+      .then((data) => {
+        void queryClient.invalidateQueries({ queryKey: ["update"] });
+        if (!data.ok || !data.attemptId) {
+          setPhase("error");
+          setError(data.error ?? "アップデートを頼めなかった。もう一度試してみて。");
+          return;
+        }
+        poll(data.attemptId);
+      })
+      .catch(() => {
+        setPhase("error");
+        setError("アップデートを頼めなかった。もう一度試してみて。");
+      });
+  }, [poll, queryClient]);
+
+  return { phase, error, request };
+}
+
+function UpdateBanner({ state, busy }: { state: UpdateState; busy: boolean }) {
+  const { phase, error, request } = useUpdateRequest(state);
+  const [dismissedVersion, setDismissedVersion] = useState<string | null>(() => {
+    try {
+      return window.localStorage.getItem("practice-partner.dismissedUpdate");
+    } catch {
+      return null;
+    }
+  });
+  if (!state.updateAvailable || !state.latestVersion) return null;
+  // Once a request is in flight or delivered, the banner stays
+  // as the receipt; "あとで" only hides an unrequested update.
+  const requested = phase === "sending" || phase === "sent";
+  if (!requested && dismissedVersion === state.latestVersion) return null;
+
+  const dismiss = () => {
+    try {
+      window.localStorage.setItem(
+        "practice-partner.dismissedUpdate",
+        state.latestVersion ?? "",
+      );
+    } catch {
+      // Hiding for this visit is enough if storage is unavailable.
+    }
+    setDismissedVersion(state.latestVersion);
+  };
+
+  return (
+    <section
+      aria-label="アップデートのお知らせ"
+      className="mx-auto w-full max-w-xl shrink-0 rounded-3xl bg-[var(--accent-soft)] px-5 py-3.5"
+    >
+      <p className="text-sm leading-relaxed">
+        <span className="font-medium">
+          新しいバージョン v{state.latestVersion} が出てるよ
+        </span>
+        <span className="text-[var(--dim)]">（今は v{state.currentVersion}）</span>
+      </p>
+      {state.notes && (
+        <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">{state.notes}</p>
+      )}
+      <p className="mt-1 text-sm leading-relaxed" aria-live="polite">
+        {phase === "sent"
+          ? "アップデートを頼んだよ。サイドチャットで進めるね。練習記録はそのまま残るよ。"
+          : phase === "sending"
+            ? "アップデートを頼んでる…届いたら知らせるね。"
+            : phase === "error"
+              ? (error ?? "")
+              : busy
+                ? "練習が終わったらアップデートできるよ。"
+                : "記録はそのまま、アプリだけ新しくなるよ。"}
+      </p>
+      {phase !== "sent" && (
+        <div className="mt-2.5 flex gap-2">
+          <button
+            type="button"
+            disabled={busy || phase === "sending"}
+            onClick={request}
+            className="min-h-11 flex-1 rounded-full bg-[var(--accent)] px-5 text-sm font-medium text-[var(--on-accent)] disabled:opacity-60"
+          >
+            {phase === "sending"
+              ? "頼んでる…"
+              : phase === "error"
+                ? "もう一度アップデートを頼む"
+                : `v${state.latestVersion} にアップデートする`}
+          </button>
+          {!requested && (
+            <button
+              type="button"
+              onClick={dismiss}
+              className="min-h-11 rounded-full bg-[var(--surface)] px-4 text-sm text-[var(--dim)]"
+            >
+              あとで
+            </button>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function UpdateSettings({ state }: { state: UpdateState }) {
+  const queryClient = useQueryClient();
+  const [notice, setNotice] = useState<string | null>(null);
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["update"] });
+
+  const toggle = useMutation({
+    mutationFn: (enabled: boolean) => api.setAutoUpdate({ enabled }),
+    onSuccess: async (data) => {
+      setNotice(
+        data.state.autoUpdate
+          ? data.state.updateAvailable
+            ? "自動アップデートをオンにしたよ。待っていた更新を頼んだよ。"
+            : "自動アップデートをオンにしたよ。新しいバージョンが出たら、そのまま更新を頼むね。"
+          : "自動アップデートをオフにしたよ。新しいバージョンが出たら、知らせるだけにするね。",
+      );
+      await refresh();
+    },
+    onError: () => setNotice("設定を変えられなかった。もう一度試してみて。"),
+  });
+  const recheck = useMutation({
+    mutationFn: () => api.checkForUpdate({ force: true }),
+    onSuccess: async (data) => {
+      setNotice(
+        data.state.checkError
+          ? `確認できなかったみたい（${data.state.checkError}）。`
+          : data.state.updateAvailable
+            ? `v${data.state.latestVersion} が出てるよ。下のバナーからアップデートできる。`
+            : "今のバージョンが最新だよ。",
+      );
+      await refresh();
+    },
+    onError: () => setNotice("確認できなかった。もう一度試してみて。"),
+  });
+
+  return (
+    <section aria-label="バージョンとアップデート" className="mt-8 pb-2">
+      <h3 className="font-voice text-base">アップデート</h3>
+      <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
+        今のバージョンは v{state.currentVersion}。
+        {state.lastCheckedAt
+          ? `最後に確認したのは ${new Date(state.lastCheckedAt).toLocaleString("ja-JP", {
+              month: "numeric",
+              day: "numeric",
+              hour: "numeric",
+              minute: "2-digit",
+            })}。`
+          : "まだ確認していないよ。"}
+        {state.updateAvailable && state.latestVersion
+          ? ` v${state.latestVersion} が出てるよ。`
+          : ""}
+      </p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button
+          type="button"
+          aria-pressed={state.autoUpdate}
+          disabled={toggle.isPending}
+          onClick={() => toggle.mutate(!state.autoUpdate)}
+          className={`min-h-11 rounded-full px-4 text-sm disabled:opacity-60 ${
+            state.autoUpdate
+              ? "bg-[var(--accent-soft)] font-medium text-[var(--text)]"
+              : "bg-[var(--surface)] text-[var(--dim)]"
+          }`}
+        >
+          {state.autoUpdate
+            ? "● 自動アップデート：する"
+            : "自動アップデート：しない"}
+        </button>
+        <button
+          type="button"
+          disabled={recheck.isPending}
+          onClick={() => recheck.mutate()}
+          className="min-h-11 rounded-full bg-[var(--surface)] px-4 text-sm text-[var(--dim)] disabled:opacity-60"
+        >
+          {recheck.isPending ? "確認してる…" : "今すぐ確認する"}
+        </button>
+      </div>
+      <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">
+        自動アップデートがオンだと、新しいバージョンが出たときにサイドチャットへ更新を頼んで、記録を保ったまま新しくするよ。オフだと知らせるだけ。
+      </p>
+      <p className="mt-1 min-h-5 text-sm" aria-live="polite">
+        {notice ?? ""}
+      </p>
+    </section>
   );
 }
 

@@ -34,6 +34,21 @@ check CI runs locally (`bun test tests/`, with ffmpeg available) and
 confirm it passes in the development environment first; do not push
 and wait for CI to find out.
 
+## Version bump rule (auto-update)
+
+Installed Spaces auto-update from the GitHub repository: they
+compare `APP_VERSION` in `server/src/version.ts` against
+`version.json` at the repository root (README「更新」). So every
+push meant to reach installed Spaces must bump BOTH to the same
+new version, with a one-line `notes` in `version.json` saying
+what changed for the player. A push without a bump reaches
+nobody until the next bump carries it. tests/update.test.ts
+fails if the two disagree. Note the author's own Space is the
+development copy: if it holds changes not yet pushed, an
+auto-update from the repository must not clobber them — the
+update request says so, and pushing promptly after each edit
+keeps the two in step.
+
 ## Score component review rule
 
 Whenever the score component changes (`client/src/GrandStaff.tsx`, `client/src/notation.ts`, or

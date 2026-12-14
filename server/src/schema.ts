@@ -84,6 +84,40 @@ export const recordings = sqliteTable("recordings", {
     .$defaultFn(() => new Date()),
 });
 
+// Small key-value settings that must survive an update: the
+// auto-update toggle and the last update check's result
+// (latest version seen, its notes, when it was checked, which
+// version the side chat was already told about). See update.ts.
+export const appSettings = sqliteTable("app_settings", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// One update request (or new-version notice) handed to the side
+// chat, mirroring chat_shares: pending until the relay agent
+// confirms delivery, so a request that never arrives is shown
+// as failed and can be retried instead of silently lost. A
+// pending/delivered row for a version also stops the daily
+// check, the banner button, and auto-update from stacking
+// duplicate requests for the same version.
+export const updateRequests = sqliteTable("update_requests", {
+  attemptId: text("attempt_id").primaryKey(),
+  fromVersion: text("from_version").notNull(),
+  toVersion: text("to_version").notNull(),
+  taskId: text("task_id"),
+  status: text("status", { enum: ["pending", "delivered", "failed"] }).notNull(),
+  detail: text("detail"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
 // A meter the player taught us for one song (「小さな世界」は2/2).
 // Estimation alone read that piece as 4/4 once and 3/4 the next
 // time; once the player corrects it, the correction is kept here
