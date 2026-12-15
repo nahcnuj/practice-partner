@@ -63,7 +63,7 @@ function AdSlot({
   const ad = (
     <div
       ref={mountAd}
-      className="max-h-[250px] min-h-0 w-full flex-1 [&_ins]:!block [&_ins]:!h-full [&_ins]:!max-h-[250px] [&_ins]:!w-full [&_iframe]:!max-h-full"
+      className="min-h-0 w-full flex-1 [&_ins]:!block [&_ins]:!h-full [&_ins]:!w-full"
     />
   );
   if (!closable) {
