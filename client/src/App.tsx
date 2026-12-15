@@ -63,7 +63,7 @@ function AdSlot({
   const ad = (
     <div
       ref={mountAd}
-      className="max-h-[250px] min-h-[90px] w-full min-w-[300px] flex-1 overflow-hidden [&_ins]:!block [&_ins]:!h-full [&_ins]:!max-h-[250px] [&_ins]:!w-full"
+      className="max-h-[250px] min-h-0 w-full flex-1 [&_ins]:!block [&_ins]:!h-full [&_ins]:!max-h-[250px] [&_ins]:!w-full"
     />
   );
   if (!closable) {
@@ -1311,7 +1311,7 @@ export function App() {
               className={
                 phase === "feedback"
                   ? "flex flex-col items-center pb-4 pt-2"
-                  : "flex h-full min-h-0 flex-col items-center pt-2"
+                  : "flex h-full min-h-0 flex-col items-center overflow-hidden pt-2"
               }
             >
               {/* Companion's voice: fixed slot, text swaps in place. */}
@@ -1538,7 +1538,7 @@ export function App() {
                 <>
                   {/* The one tap. Same size in every phase; the rings are
                       still — nothing pulses or scales while playing. */}
-                  <section className="mt-2 flex shrink-0 flex-col items-center">
+                  <section className="relative z-10 mt-2 flex shrink-0 flex-col items-center">
                     <div
                       className="relative flex items-center justify-center"
                       style={{ width: "min(88vw, 420px)" }}
@@ -1593,7 +1593,7 @@ export function App() {
                   </section>
 
                   {phase === "idle" || phase === "micError" ? (
-                    <div className="flex min-h-0 w-full flex-1 justify-center px-2">
+                    <div className="mt-3 flex min-h-0 w-full flex-1 justify-center px-2">
                       <AdSlot />
                     </div>
                   ) : null}
@@ -1746,31 +1746,35 @@ export function App() {
           />
         )}
 
-        <nav
-          className="mx-auto grid w-full max-w-xl shrink-0 grid-cols-2 gap-2 py-2"
-          aria-label="画面の切り替え"
-        >
-          {(
-            [
-              { value: "practice", label: "練習" },
-              { value: "records", label: "記録" },
-            ] as const
-          ).map((option) => (
-            <button
-              key={option.value}
-              type="button"
-              aria-pressed={tab === option.value}
-              onClick={() => (option.value === "records" ? openRecords() : setTab(option.value))}
-              className={`min-h-12 rounded-full text-sm font-medium ${
-                tab === option.value
-                  ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                  : "bg-[var(--surface)] text-[var(--dim)]"
-              }`}
-            >
-              {option.label}
-            </button>
-          ))}
-        </nav>
+        {/* The tab bar is the footer: always at the very bottom,
+            below the scrolling/fixed content and the ad. */}
+        <footer className="mt-auto shrink-0">
+          <nav
+            className="mx-auto grid w-full max-w-xl grid-cols-2 gap-2 py-2"
+            aria-label="画面の切り替え"
+          >
+            {(
+              [
+                { value: "practice", label: "練習" },
+                { value: "records", label: "記録" },
+              ] as const
+            ).map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={tab === option.value}
+                onClick={() => (option.value === "records" ? openRecords() : setTab(option.value))}
+                className={`min-h-12 rounded-full text-sm font-medium ${
+                  tab === option.value
+                    ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                    : "bg-[var(--surface)] text-[var(--dim)]"
+                }`}
+              >
+                {option.label}
+              </button>
+            ))}
+          </nav>
+        </footer>
       </OneScreen>
     </div>
   );
