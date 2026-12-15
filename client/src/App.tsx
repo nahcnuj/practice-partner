@@ -29,44 +29,29 @@ import { summarizeMeasures } from "../../server/src/measures";
 const FIELDS = actionFields<typeof Actions>();
 
 // Ad slot. The HTML comes from the SCORE_AD_HTML environment
-// variable at static-build time; when unset (and always in the
-// Space build) nothing renders. Scripts inside the injected HTML
-// are re-created so they actually run (innerHTML alone never
-// executes them), which ad loaders need. The closable form (the
-// records tab) shows an unmistakable close affordance: a "とじる"
-// button under the ad and a × at the top right.
+// variable, embedded statically into the bundle at static-build
+// time; when unset (and always in the Space build) nothing
+// renders. The closable form (the records tab) is a modal
+// <dialog> with an unmistakable close affordance: a "とじる"
+// button under the ad and a × at the top right. It is shown with
+// the open attribute (not showModal, which would make the whole
+// page inert): the backdrop stops above the bottom tab bar, so
+// the tabs stay tappable while the ad is up.
 function AdSlot({ closable = false, onClose }: { closable?: boolean; onClose?: () => void }) {
-  const ref = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    const host = ref.current;
-    if (!host || !scoreAdHtml) return;
-    host.innerHTML = scoreAdHtml;
-    for (const old of Array.from(host.querySelectorAll("script"))) {
-      const script = document.createElement("script");
-      for (const attr of Array.from(old.attributes)) {
-        script.setAttribute(attr.name, attr.value);
-      }
-      script.textContent = old.textContent;
-      old.replaceWith(script);
-    }
-    return () => {
-      host.innerHTML = "";
-    };
-  }, []);
   if (!scoreAdHtml) return null;
+  const ad = (
+    <div
+      className="flex w-full justify-center overflow-hidden"
+      dangerouslySetInnerHTML={{ __html: scoreAdHtml }}
+    />
+  );
   if (!closable) {
     return (
-      <div
-        ref={ref}
-        aria-label="広告"
-        className="mt-3 flex w-full max-w-md justify-center overflow-hidden"
-      />
+      <div aria-label="広告" className="mt-3 w-full max-w-md">
+        {ad}
+      </div>
     );
   }
-  // Modal dialog over the records list. It is a <dialog> shown
-  // with the open attribute (not showModal, which would make the
-  // whole page inert): the backdrop stops above the bottom tab
-  // bar, so the tabs stay tappable while the ad is up.
   return (
     <div
       className="fixed inset-x-0 top-0 z-40 flex items-center justify-center bg-black/40 px-5"
@@ -88,7 +73,7 @@ function AdSlot({ closable = false, onClose }: { closable?: boolean; onClose?: (
         >
           ×
         </button>
-        <div ref={ref} className="flex w-full justify-center overflow-hidden" />
+        {ad}
         <button
           type="button"
           onClick={onClose}
