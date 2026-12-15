@@ -10,7 +10,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { OneScreen, SafeAreaTopScrim, fileToBase64 } from "@hatch/space-sdk/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
-import { api, type ApiResponse } from "./api";
+import { api, isStaticBuild, scoreAdHtml, type ApiResponse } from "./api";
 import {
 DEMO_DURATION_SEC,
 ListeningEngine,
@@ -27,6 +27,88 @@ import { analyzeRecordingUrl, type ReplayResult } from "./replay";
 import { summarizeMeasures } from "../../server/src/measures";
 
 const FIELDS = actionFields<typeof Actions>();
+
+// Ad slot. The HTML comes from the SCORE_AD_HTML environment
+// variable, embedded statically into the bundle at static-build
+// time; when unset (and always in the Space build) nothing
+// renders. The closable form (the records tab) is a modal
+// <dialog> with an unmistakable close affordance: a "とじる"
+// button under the ad and a ✕ at the top right. It is shown with
+// the open attribute (not showModal, which would make the whole
+// page inert): the backdrop stops above the bottom tab bar, so
+// the tabs stay tappable while the ad is up.
+function AdSlot({
+  closable = false,
+  onClose,
+}: {
+  closable?: boolean;
+  onClose?: () => void;
+}) {
+  if (!scoreAdHtml) return null;
+  // Ref callback (no effect): innerHTML alone never executes
+  // <script>, so re-create script elements to run the ad loader.
+  const mountAd = (host: HTMLDivElement | null) => {
+    if (!host || host.dataset.adMounted) return;
+    host.dataset.adMounted = "1";
+    host.innerHTML = scoreAdHtml;
+    for (const old of Array.from(host.querySelectorAll("script"))) {
+      const script = document.createElement("script");
+      for (const attr of Array.from(old.attributes)) {
+        script.setAttribute(attr.name, attr.value);
+      }
+      script.textContent = old.textContent;
+      old.replaceWith(script);
+    }
+  };
+  const ad = (
+    <div
+      ref={mountAd}
+      className="min-h-0 w-full flex-1 [&_iframe]:!max-h-full [&_ins]:!block [&_ins]:!h-full [&_ins]:!max-h-full [&_ins]:!w-full"
+    />
+  );
+  if (!closable) {
+    return (
+      <div
+        aria-label="広告"
+        className="mx-auto mt-3 flex min-h-0 w-full max-w-[720px] flex-1"
+      >
+        {ad}
+      </div>
+    );
+  }
+  return (
+    <div
+      className="fixed inset-x-0 top-0 z-40 flex items-center justify-center bg-black/40 px-5"
+      style={{ bottom: "calc(76px + env(safe-area-inset-bottom))" }}
+      onClick={onClose}
+    >
+      <dialog
+        open
+        aria-label="広告"
+        className="relative m-0 flex max-h-full w-full max-w-[720px] flex-col rounded-3xl border-0 bg-[var(--surface)] p-4 text-[var(--text)] shadow-xl"
+        onClick={(event) => event.stopPropagation()}
+        onCancel={onClose}
+      >
+        <button
+          type="button"
+          aria-label="広告をとじる"
+          onClick={onClose}
+          className="absolute -top-2 right-0 z-10 flex h-11 w-11 items-center justify-center rounded-full bg-[var(--surface)] text-xl leading-none text-[var(--dim)] shadow"
+        >
+          {"\u2715\uFE0E"}
+        </button>
+        {ad}
+        <button
+          type="button"
+          onClick={onClose}
+          className="mt-2 min-h-11 w-full rounded-full bg-[var(--surface-2)] px-4 text-sm font-medium text-[var(--dim)]"
+        >
+          とじる
+        </button>
+      </dialog>
+    </div>
+  );
+}
 
 type Mode = "piano" | "band" | "voice" | "other";
 type Phase = "idle" | "requesting" | "listening" | "thinking" | "feedback" | "micError";
@@ -171,6 +253,9 @@ export function App() {
   // and a daily schedule checks even when the Space stays closed.
   const updateQuery = useQuery({
     queryKey: ["update"],
+    // The static (GitHub Pages) build has no Muse to request an
+    // update from; reloading the page is the update there.
+    enabled: !isStaticBuild,
     queryFn: () => api.checkForUpdate({ force: false }),
     staleTime: 60 * 60 * 1000,
     retry: false,
@@ -184,6 +269,11 @@ export function App() {
     .reduce((sum, s) => sum + s.durationSec, 0);
 
   const [tab, setTab] = useState<"practice" | "records">("practice");
+  const [recordsAdOpen, setRecordsAdOpen] = useState(false);
+  const openRecords = () => {
+    setRecordsAdOpen(true);
+    setTab("records");
+  };
   const [phase, setPhase] = useState<Phase>("idle");
   const [mode, setMode] = useState<Mode>("piano");
   const [memo, setMemo] = useState("");
@@ -1205,7 +1295,7 @@ export function App() {
 
 
   return (
-    <div className="bg-[var(--bg)] text-[var(--text)]">
+    <div className="flex h-dvh min-h-0 flex-col overflow-hidden bg-[var(--bg)] text-[var(--text)]">
       <SafeAreaTopScrim backgroundColor="var(--bg)" />
       {/* Wide screens get the width: the practice column and the
           records list keep their own narrow measure inside, but a
@@ -1228,7 +1318,7 @@ export function App() {
                   line-clamp-2 painted a half-visible third line on a
                   real phone. The slot is fixed; inside it the previous
                   next step gets up to three full lines. */}
-              {(phase === "feedback" || bubble) && (
+              {!(!bubble && phase !== "feedback") && (
               <section
                 aria-live="polite"
                 className="flex h-[clamp(104px,15dvh,128px)] w-full max-w-md shrink-0 flex-col items-center justify-center overflow-hidden px-2 text-center"
@@ -1249,27 +1339,29 @@ export function App() {
                   caption={staffCaption}
                 />
               ) : (
-                <div className="flex h-[clamp(220px,42dvh,340px)] w-full shrink-0 justify-center">
+                <div className="flex h-[clamp(220px,42dvh,340px)] min-h-0 w-full shrink justify-center">
                   <GrandStaff
-                  staffGapSteps={0}
-                  live={barLive}
-                  active={phase === "listening"}
-                  compact={phase === "feedback"}
-                  quantized={quantized}
-                  caption={staffCaption}
-                  noteLabel={phase === "listening" ? (live?.noteLabel ?? null) : null}
-                  placeholder={
-                    phase === "listening"
-                      ? mode === "voice"
-                        ? "声を出すと、音の高さが流れていくよ"
-                        : "弾き始めると、音の高さが流れていくよ"
-                      : null
-                  }
-                >
+                    staffGapSteps={0}
+                    live={barLive}
+                    active={phase === "listening"}
+                    compact={phase === "feedback"}
+                    quantized={quantized}
+                    caption={staffCaption}
+                    noteLabel={phase === "listening" ? (live?.noteLabel ?? null) : null}
+                    placeholder={
+                      phase === "listening"
+                        ? mode === "voice"
+                          ? "声を出すと、音の高さが流れていくよ"
+                          : "弾き始めると、音の高さが流れていくよ"
+                        : null
+                    }
+                  >
                     {barOverlay}
                   </GrandStaff>
                 </div>
               )}
+
+              {phase === "feedback" && result ? <AdSlot /> : null}
 
               {phase === "feedback" && result ? (
                 <section className="mt-3 flex w-full max-w-md flex-col rounded-3xl bg-[var(--surface)] px-5 py-4">
@@ -1395,7 +1487,7 @@ export function App() {
                     >
                       もう一度練習する
                     </button>
-                    {result.sessionId != null && (
+                    {!isStaticBuild && result.sessionId != null && (
                       <button
                         type="button"
                         disabled={shareState === "sending" || shareState === "sent"}
@@ -1435,7 +1527,7 @@ export function App() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setTab("records")}
+                        onClick={openRecords}
                         className="min-h-11 flex-1 rounded-full bg-[var(--surface-2)] px-4 text-sm text-[var(--dim)]"
                       >
                         記録タブで見る
@@ -1501,8 +1593,18 @@ export function App() {
                     </div>
                   </section>
 
+                  {phase === "idle" || phase === "micError" ? (
+                    <div className="mx-auto mt-3 flex min-h-0 w-full max-w-[720px] flex-1 justify-center">
+                      <AdSlot />
+                    </div>
+                  ) : null}
+
                   {/* Controls row: fixed height in every phase. */}
-                  <div className="mt-1 flex h-11 shrink-0 items-center justify-center gap-2">
+                  <div
+                    className={`mt-1 flex shrink-0 items-center justify-center gap-2 ${
+                      isStaticBuild && phase !== "listening" ? "h-0" : "h-11"
+                    }`}
+                  >
                     {phase === "listening" ? (
                       <>
                         <button
@@ -1525,7 +1627,7 @@ export function App() {
                           やめる
                         </button>
                       </>
-                    ) : phase === "idle" || phase === "micError" ? (
+                    ) : (phase === "idle" || phase === "micError") && !isStaticBuild ? (
                       <>
                         <button
                           type="button"
@@ -1537,6 +1639,7 @@ export function App() {
                       </>
                     ) : null}
                   </div>
+
                 </>
               )}
             </main>
@@ -1553,6 +1656,10 @@ export function App() {
                   </p>
                 )}
               </div>
+
+              {recordsAdOpen && (
+                <AdSlot closable onClose={() => setRecordsAdOpen(false)} />
+              )}
 
               {sessionsQuery.isPending && <p className="mt-4 text-sm text-[var(--dim)]">読み込んでる…</p>}
               {sessionsQuery.isError && (
@@ -1644,31 +1751,32 @@ export function App() {
           />
         )}
 
-        {/* The tab bar is the footer: always at the very bottom. */}
-        <footer className="mt-auto shrink-0">
+        {/* The tab bar is the footer: always at the very bottom,
+            below the scrolling/fixed content and the ad. */}
+        <footer className="relative z-50 mt-auto shrink-0 bg-[var(--bg)]">
           <nav
-            className="mx-auto grid w-full max-w-xl grid-cols-2 gap-2 py-2"
+            className="mx-auto grid w-full max-w-[720px] grid-cols-2 gap-2 py-2"
             aria-label="画面の切り替え"
           >
-          {(
-            [
-              { value: "practice", label: "練習" },
-              { value: "records", label: "記録" },
-            ] as const
-          ).map((option) => (
-            <button
-              key={option.value}
-              type="button"
-              aria-pressed={tab === option.value}
-              onClick={() => setTab(option.value)}
-              className={`min-h-12 rounded-full text-sm font-medium ${
-                tab === option.value
-                  ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                  : "bg-[var(--surface)] text-[var(--dim)]"
-              }`}
-            >
-              {option.label}
-            </button>
+            {(
+              [
+                { value: "practice", label: "練習" },
+                { value: "records", label: "記録" },
+              ] as const
+            ).map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={tab === option.value}
+                onClick={() => (option.value === "records" ? openRecords() : setTab(option.value))}
+                className={`min-h-12 rounded-full text-sm font-medium ${
+                  tab === option.value
+                    ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                    : "bg-[var(--surface)] text-[var(--dim)]"
+                }`}
+              >
+                {option.label}
+              </button>
             ))}
           </nav>
         </footer>
@@ -2814,6 +2922,7 @@ function SessionCard({
         </div>
       ) : (
         <div className="mt-2 flex flex-wrap gap-1">
+          {!isStaticBuild && (
           <button
             type="button"
             disabled={shareState === "sending" || shareState === "sent"}
@@ -2828,6 +2937,7 @@ function SessionCard({
                   ? "もう一度チャットへ送る"
                   : "チャットで話す"}
           </button>
+          )}
           <button
             type="button"
             onClick={() => setEditing(true)}
