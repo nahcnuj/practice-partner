@@ -33,7 +33,7 @@ const FIELDS = actionFields<typeof Actions>();
 // time; when unset (and always in the Space build) nothing
 // renders. The closable form (the records tab) is a modal
 // <dialog> with an unmistakable close affordance: a "とじる"
-// button under the ad and a × at the top right. It is shown with
+// button under the ad and a ✕ at the top right. It is shown with
 // the open attribute (not showModal, which would make the whole
 // page inert): the backdrop stops above the bottom tab bar, so
 // the tabs stay tappable while the ad is up.
@@ -1580,8 +1580,8 @@ export function App() {
                     </div>
                   </section>
 
-{phase === "idle" || phase === "micError" ? (
-                    <div className="flex justify-center px-2">
+                  {phase === "idle" || phase === "micError" ? (
+                    <div className="flex min-h-0 w-full flex-1 justify-center px-2">
                       <AdSlot />
                     </div>
                   ) : null}
