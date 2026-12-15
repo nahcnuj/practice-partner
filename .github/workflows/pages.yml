@@ -40,6 +40,8 @@ jobs:
       - name: Build static site
         run: bun run build:static
       - uses: actions/configure-pages@v5
+        with:
+          enablement: true
       - uses: actions/upload-pages-artifact@v3
         with:
           path: static/dist
