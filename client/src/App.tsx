@@ -63,24 +63,40 @@ function AdSlot({ closable = false, onClose }: { closable?: boolean; onClose?: (
       />
     );
   }
+  // Modal dialog over the records list. It is a <dialog> shown
+  // with the open attribute (not showModal, which would make the
+  // whole page inert): the backdrop stops above the bottom tab
+  // bar, so the tabs stay tappable while the ad is up.
   return (
-    <div className="relative mt-3 w-full" aria-label="広告">
-      <button
-        type="button"
-        aria-label="広告をとじる"
-        onClick={onClose}
-        className="absolute -top-2 right-0 z-10 flex h-11 w-11 items-center justify-center rounded-full bg-[var(--surface)] text-xl leading-none text-[var(--dim)] shadow"
+    <div
+      className="fixed inset-x-0 top-0 z-40 flex items-center justify-center bg-black/40 px-5"
+      style={{ bottom: "calc(76px + env(safe-area-inset-bottom))" }}
+      onClick={onClose}
+    >
+      <dialog
+        open
+        aria-label="広告"
+        className="relative m-0 w-full max-w-md rounded-3xl border-0 bg-[var(--surface)] p-4 text-[var(--text)] shadow-xl"
+        onClick={(event) => event.stopPropagation()}
+        onCancel={onClose}
       >
-        ×
-      </button>
-      <div ref={ref} className="flex w-full justify-center overflow-hidden" />
-      <button
-        type="button"
-        onClick={onClose}
-        className="mt-2 min-h-11 w-full rounded-full bg-[var(--surface)] px-4 text-sm font-medium text-[var(--dim)]"
-      >
-        とじる
-      </button>
+        <button
+          type="button"
+          aria-label="広告をとじる"
+          onClick={onClose}
+          className="absolute -top-2 right-0 z-10 flex h-11 w-11 items-center justify-center rounded-full bg-[var(--surface)] text-xl leading-none text-[var(--dim)] shadow"
+        >
+          ×
+        </button>
+        <div ref={ref} className="flex w-full justify-center overflow-hidden" />
+        <button
+          type="button"
+          onClick={onClose}
+          className="mt-2 min-h-11 w-full rounded-full bg-[var(--surface-2)] px-4 text-sm font-medium text-[var(--dim)]"
+        >
+          とじる
+        </button>
+      </dialog>
     </div>
   );
 }
