@@ -70,7 +70,7 @@ function AdSlot({
     return (
       <div
         aria-label="広告"
-        className="mx-auto mt-3 flex min-h-0 w-full max-w-[720px] flex-1"
+        className="relative mx-auto mt-3 flex min-h-0 w-full max-w-[720px] flex-1 overflow-hidden"
       >
         {ad}
       </div>
@@ -1301,7 +1301,7 @@ export function App() {
           records list keep their own narrow measure inside, but a
           retake score can spread its grand staves side by side
           instead of stacking into a tall strip. */}
-      <OneScreen className="px-5" maxWidth="min(1800px, 100%)">
+      <OneScreen className="px-5 pb-[76px]" maxWidth="min(1800px, 100%)">
         {/* Practice fits one screen without scrolling; the feedback
             (振り返り) and the records list scroll. */}
         <OneScreen.Fill scroll={tab === "records" || phase === "feedback"} className="min-h-0">
@@ -1753,7 +1753,7 @@ export function App() {
 
         {/* The tab bar is the footer: always at the very bottom,
             below the scrolling/fixed content and the ad. */}
-        <footer className="relative z-50 mt-auto shrink-0 bg-[var(--bg)]">
+        <footer className="fixed inset-x-0 bottom-0 z-50 shrink-0 bg-[var(--bg)] px-5" style={{ paddingBottom: "env(safe-area-inset-bottom)" }} >
           <nav
             className="mx-auto grid w-full max-w-[720px] grid-cols-2 gap-2 py-2"
             aria-label="画面の切り替え"

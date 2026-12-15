@@ -69,7 +69,6 @@ export function OneScreen({
     width: "100%",
     boxSizing: "border-box",
     paddingTop: "env(safe-area-inset-top)",
-    paddingBottom: "env(safe-area-inset-bottom)",
   };
   return (
     <div className={className} style={style}>
