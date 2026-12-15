@@ -957,23 +957,6 @@ export function App() {
               : recordingState === "unavailable"
                 ? "この端末では録音が使えなかった"
                 : null;
-  const statusText =
-    phase === "listening"
-      ? verbalizing
-        ? `言葉にしてる…聴き続けてるよ。止めなくて大丈夫。${recordingState === "recording" ? "● 録音中" : ""}`
-        : failedSegment
-          ? "途中の声かけを作れなかった。下のボタンでもう一度試せるよ。"
-          : recordingState === "recording"
-            ? "● 録音中。止めなくて大丈夫。フレーズの切れ目で言葉にするよ。"
-            : recordingState === "unavailable"
-              ? "録音は使えなかったけど、聴くのは続けてるよ。止めなくて大丈夫。"
-              : "止めなくて大丈夫。フレーズの切れ目で言葉にするよ。"
-      : phase === "thinking"
-        ? "聴いたところを言葉にしてるよ。"
-        : phase === "requesting"
-          ? "マイクを開いてるよ。"
-          : "止めなくて大丈夫。小さな音でも聴き取るよ。録音するね（記録タブで消せる）。";
-
   // Everything that used to sit in a card under the pitch bar now floats
   // on the bar itself. The grand staff is only a background image for
   // the flowing pitch bar, so it stays modest and faint; the coaching
@@ -1237,7 +1220,7 @@ export function App() {
               className={
                 phase === "feedback"
                   ? "flex flex-col items-center pb-4 pt-2"
-                  : "flex h-full min-h-0 flex-col items-center justify-center pt-2"
+                  : "flex h-full min-h-0 flex-col items-center overflow-hidden pt-2"
               }
             >
               {/* Companion's voice: fixed slot, text swaps in place. */}
@@ -1245,6 +1228,7 @@ export function App() {
                   line-clamp-2 painted a half-visible third line on a
                   real phone. The slot is fixed; inside it the previous
                   next step gets up to three full lines. */}
+              {(phase === "feedback" || bubble) && (
               <section
                 aria-live="polite"
                 className="flex h-[clamp(104px,15dvh,128px)] w-full max-w-md shrink-0 flex-col items-center justify-center overflow-hidden px-2 text-center"
@@ -1256,6 +1240,7 @@ export function App() {
                   {voiceSubline}
                 </p>
               </section>
+              )}
 
               {phase === "feedback" && result && result.features.retakes.length > 0 ? (
                 <ScoreSegments
@@ -1264,7 +1249,8 @@ export function App() {
                   caption={staffCaption}
                 />
               ) : (
-                <GrandStaff
+                <div className="flex h-[clamp(220px,42dvh,340px)] w-full shrink-0 justify-center">
+                  <GrandStaff
                   staffGapSteps={0}
                   live={barLive}
                   active={phase === "listening"}
@@ -1280,8 +1266,9 @@ export function App() {
                       : null
                   }
                 >
-                  {barOverlay}
-                </GrandStaff>
+                    {barOverlay}
+                  </GrandStaff>
+                </div>
               )}
 
               {phase === "feedback" && result ? (
@@ -1460,25 +1447,15 @@ export function App() {
                 <>
                   {/* The one tap. Same size in every phase; the rings are
                       still — nothing pulses or scales while playing. */}
-                  <section className="mt-2 flex shrink-0 flex-col items-center">
+                  <section className="relative z-10 mt-2 flex shrink-0 flex-col items-center">
                     <div
                       className="relative flex items-center justify-center"
-                      style={{ width: "min(40vw, 164px, 19dvh)", aspectRatio: "1" }}
+                      style={{ width: "min(88vw, 420px)" }}
                     >
-                      <div
-                        aria-hidden
-                        className="absolute rounded-full bg-[var(--accent-soft)]"
-                        style={{ width: "91%", height: "91%" }}
-                      />
-                      <div
-                        aria-hidden
-                        className="absolute rounded-full border border-[var(--border)]"
-                        style={{ width: "80%", height: "80%" }}
-                      />
                       {phase === "thinking" ? (
                         <div
                           role="status"
-                          className="font-voice relative flex h-[72%] w-[72%] items-center justify-center rounded-full bg-[var(--surface)] text-center text-lg text-[var(--dim)]"
+                          className="font-voice relative flex min-h-16 w-full items-center justify-center rounded-full bg-[var(--surface)] text-center text-lg text-[var(--dim)]"
                         >
                           言葉にしてる…
                         </div>
@@ -1496,7 +1473,7 @@ export function App() {
                           onClick={() =>
                             phase === "listening" ? finishListening() : void startListening("mic")
                           }
-                          className="relative flex h-[72%] w-[72%] flex-col items-center justify-center gap-1 rounded-full bg-[var(--accent)] text-[var(--on-accent)] shadow-md disabled:opacity-70"
+                          className="relative flex min-h-16 w-full items-center justify-center gap-3 rounded-full bg-[var(--accent)] px-6 text-[var(--on-accent)] shadow-md disabled:opacity-70"
                         >
                           {phase === "listening" ? (
                             <>
@@ -1509,10 +1486,8 @@ export function App() {
                             </>
                           ) : (
                             <>
-                              <span className="font-voice text-center text-[clamp(22px,3.4dvh,27px)] leading-[1.25]">
-                                練習を
-                                <br />
-                                始める
+                              <span className="font-voice whitespace-nowrap text-[clamp(22px,3.4dvh,27px)]">
+                                練習を始める
                               </span>
                               {phase === "requesting" && (
                                 <span className="whitespace-nowrap text-xs opacity-85">
@@ -1525,13 +1500,6 @@ export function App() {
                       )}
                     </div>
                   </section>
-
-                  {/* Status line: fixed height, wording swaps only. */}
-                  <div className="mt-1.5 flex h-9 w-full max-w-md shrink-0 items-center justify-center overflow-hidden px-2">
-                    <p className="line-clamp-2 text-center text-xs leading-snug text-[var(--dim)]" aria-live="polite">
-                      {statusText}
-                    </p>
-                  </div>
 
                   {/* Controls row: fixed height in every phase. */}
                   <div className="mt-1 flex h-11 shrink-0 items-center justify-center gap-2">
@@ -1676,10 +1644,12 @@ export function App() {
           />
         )}
 
-        <nav
-          className="mx-auto grid w-full max-w-xl shrink-0 grid-cols-2 gap-2 py-2"
-          aria-label="画面の切り替え"
-        >
+        {/* The tab bar is the footer: always at the very bottom. */}
+        <footer className="mt-auto shrink-0">
+          <nav
+            className="mx-auto grid w-full max-w-xl grid-cols-2 gap-2 py-2"
+            aria-label="画面の切り替え"
+          >
           {(
             [
               { value: "practice", label: "練習" },
@@ -1699,8 +1669,9 @@ export function App() {
             >
               {option.label}
             </button>
-          ))}
-        </nav>
+            ))}
+          </nav>
+        </footer>
       </OneScreen>
     </div>
   );
