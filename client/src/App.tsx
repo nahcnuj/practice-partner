@@ -10,7 +10,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { OneScreen, SafeAreaTopScrim, fileToBase64 } from "@hatch/space-sdk/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
-import { api, type ApiResponse } from "./api";
+import { api, isStaticBuild, type ApiResponse } from "./api";
 import {
 DEMO_DURATION_SEC,
 ListeningEngine,
@@ -171,6 +171,9 @@ export function App() {
   // and a daily schedule checks even when the Space stays closed.
   const updateQuery = useQuery({
     queryKey: ["update"],
+    // The static (GitHub Pages) build has no Muse to request an
+    // update from; reloading the page is the update there.
+    enabled: !isStaticBuild,
     queryFn: () => api.checkForUpdate({ force: false }),
     staleTime: 60 * 60 * 1000,
     retry: false,
@@ -1408,7 +1411,7 @@ export function App() {
                     >
                       もう一度練習する
                     </button>
-                    {result.sessionId != null && (
+                    {!isStaticBuild && result.sessionId != null && (
                       <button
                         type="button"
                         disabled={shareState === "sending" || shareState === "sent"}
@@ -2843,6 +2846,7 @@ function SessionCard({
         </div>
       ) : (
         <div className="mt-2 flex flex-wrap gap-1">
+          {!isStaticBuild && (
           <button
             type="button"
             disabled={shareState === "sending" || shareState === "sent"}
@@ -2857,6 +2861,7 @@ function SessionCard({
                   ? "もう一度チャットへ送る"
                   : "チャットで話す"}
           </button>
+          )}
           <button
             type="button"
             onClick={() => setEditing(true)}

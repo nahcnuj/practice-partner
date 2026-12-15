@@ -1,3 +1,6 @@
 node_modules/
+static/dist/
+client/dist/
+server/dist/
 .bun-cache/
 *.tsbuildinfo
