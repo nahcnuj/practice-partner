@@ -71,7 +71,7 @@ function AdSlot({ closable = false, onClose }: { closable?: boolean; onClose?: (
           onClick={onClose}
           className="absolute -top-2 right-0 z-10 flex h-11 w-11 items-center justify-center rounded-full bg-[var(--surface)] text-xl leading-none text-[var(--dim)] shadow"
         >
-          ×
+          {"\u2715\uFE0E"}
         </button>
         {ad}
         <button
