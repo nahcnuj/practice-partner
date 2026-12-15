@@ -1577,6 +1577,12 @@ export function App() {
                     </div>
                   </section>
 
+{phase === "idle" || phase === "micError" ? (
+                    <div className="flex justify-center px-2">
+                      <AdSlot />
+                    </div>
+                  ) : null}
+
                   {/* Controls row: fixed height in every phase. */}
                   <div className="mt-1 flex h-11 shrink-0 items-center justify-center gap-2">
                     {phase === "listening" ? (
@@ -1614,11 +1620,6 @@ export function App() {
                     ) : null}
                   </div>
 
-                  {phase === "idle" || phase === "micError" ? (
-                    <div className="flex justify-center px-2">
-                      <AdSlot />
-                    </div>
-                  ) : null}
                 </>
               )}
             </main>
