@@ -63,7 +63,7 @@ function AdSlot({
   const ad = (
     <div
       ref={mountAd}
-      className="max-h-[250px] min-h-[90px] w-full min-w-[300px] flex-1 overflow-hidden [&_ins]:!block [&_ins]:!h-full [&_ins]:!max-h-[250px] [&_ins]:!w-full"
+      className="max-h-[250px] min-h-[90px] w-full min-w-[300px] flex-1 [&_ins]:!block [&_ins]:!max-h-[250px] [&_ins]:!w-full"
     />
   );
   if (!closable) {
@@ -1593,7 +1593,7 @@ export function App() {
                   </section>
 
                   {phase === "idle" || phase === "micError" ? (
-                    <div className="mt-3 flex min-h-0 w-full flex-1 justify-center overflow-hidden px-2">
+                    <div className="mt-3 flex min-h-0 w-full flex-1 justify-center px-2">
                       <AdSlot />
                     </div>
                   ) : null}
