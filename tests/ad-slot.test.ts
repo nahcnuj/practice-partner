@@ -1,0 +1,39 @@
+// The ad-slot HTML must be embedded statically at build time:
+// static/build.mjs reads SCORE_AD_HTML from the environment and
+// defines __SCORE_AD_HTML__ into the bundle. Nothing fetches it
+// at runtime, and the Space build never carries it.
+
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const root = join(import.meta.dir, "..");
+const read = (path: string) => readFileSync(join(root, path), "utf8");
+
+describe("ad slot static embedding", () => {
+  test("build defines the env HTML into the bundle", () => {
+    const build = read("static/build.mjs");
+    expect(build).toContain(
+      '__SCORE_AD_HTML__: JSON.stringify(process.env.SCORE_AD_HTML ?? "")',
+    );
+  });
+
+  test("static client reads the defined constant, not the network", () => {
+    const api = read("client/src/static-api.ts");
+    expect(api).toContain("declare const __SCORE_AD_HTML__: string;");
+    expect(api).toContain("export const scoreAdHtml");
+    expect(api).not.toContain("fetch(");
+  });
+
+  test("space client carries no ad HTML", () => {
+    expect(read("client/src/api.ts")).toContain(
+      "export const scoreAdHtml: string | null = null;",
+    );
+  });
+
+  test("pages workflow passes the repository variable at build time", () => {
+    expect(read(".github/workflows/pages.yml")).toContain(
+      "SCORE_AD_HTML: ${{ vars.SCORE_AD_HTML }}",
+    );
+  });
+});
