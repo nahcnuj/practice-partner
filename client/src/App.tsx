@@ -38,7 +38,7 @@ type SongMeter = NonNullable<
 >;
 type ShareState = "idle" | "sending" | "sent" | "error";
 type UpdateState = ApiResponse<typeof api, "checkForUpdate">["state"];
-// Debug recording lifecycle, shown on screen whenever it is not idle
+// Recording lifecycle, shown on screen whenever it is not idle
 // so it is always clear whether the microphone audio is being kept.
 type RecordingState =
   | "idle"
@@ -211,7 +211,7 @@ export function App() {
     source: "mic" | "demo";
   } | null>(null);
   const [segments, setSegments] = useState<SegmentWords[]>([]);
-  // Debug recording always runs with a mic session (no on/off
+  // Recording always runs with a mic session (no on/off
   // toggle); the on-screen indicator shows it throughout, and
   // the saved file can be played, downloaded, or deleted in
   // the records tab.
@@ -263,7 +263,7 @@ export function App() {
   // recorded another way (the player said 「この曲は2/2だ」 in
   // chat) — on load, past sessions of a corrected song that
   // have not been re-derived yet are re-analysed from their
-  // debug recordings and updated once. After that their meter
+  // recordings and updated once. After that their meter
   // is marked corrected with a re-derived summary, so this
   // never runs for them again.
   const autoRepairRef = useRef<Set<number>>(new Set());
@@ -323,10 +323,10 @@ export function App() {
   const memoRef = useRef(memo);
   memoRef.current = memo;
 
-  // Upload the finished debug recording, linked to its session when
+  // Upload the finished recording, linked to its session when
   // one was saved. Kept in a ref until it succeeds so a failed
   // upload can be retried from the screen instead of losing the
-  // very audio that was meant for debugging.
+  // very audio that was meant to be kept.
   const uploadRecording = useCallback(
     async (sessionId: number | null) => {
       const pending = pendingRecordingRef.current;
@@ -417,7 +417,7 @@ export function App() {
       setPendingFeatures(args);
       setPhase("idle");
       setNotice("声かけを作るところでつまずいてしまった。もう一度試すと、聴いた内容から言葉にできるよ。");
-      // Keep the debug recording even if the words failed.
+      // Keep the recording even if the words failed.
       void uploadRecording(null);
     },
   });
@@ -527,7 +527,7 @@ export function App() {
     const features = engine.stop();
     const source = sourceRef.current;
     setFinalLive(liveRef.current);
-    // Stop the debug recorder before the microphone tracks close,
+    // Stop the recorder before the microphone tracks close,
     // and keep the blob until it is uploaded with its session id.
     const recordingBlob = source === "mic" ? await stopRecorder() : null;
     if (recordingBlob && recordingBlob.size > 0) {
@@ -559,7 +559,7 @@ export function App() {
           ? "音がほとんど拾えなかったみたい。スマホをスピーカーや楽器の近くに置いて、もう一度聴かせてみて。小さな音でも大丈夫だよ。"
           : "もう少し長く聴くと、声かけができるよ。",
       );
-      // A detection miss is exactly what the debug recording is
+      // A detection miss is exactly what the recording is
       // for: save it unlinked so it can be checked afterwards.
       void uploadRecording(null);
       return;
@@ -643,7 +643,7 @@ export function App() {
           const micSource = ctx.createMediaStreamSource(stream);
           micSource.connect(input);
 
-          // Debug recording of the raw microphone audio always
+          // Recording of the raw microphone audio always
           // runs with a mic session. The indicator in the status
           // line shows it for the whole session; the file is
           // saved with the session record at the end and can be
@@ -670,7 +670,7 @@ export function App() {
             recordingStartedAtRef.current = Date.now();
             recorder.start(1000);
             setRecordingState("recording");
-            // Cap the debug file at 40 minutes; listening itself
+            // Cap the recording file at 40 minutes; listening itself
             // continues either way.
             recordingCapTimerRef.current = window.setTimeout(() => {
               void stopRecorder().then((blob) => {
@@ -759,7 +759,7 @@ export function App() {
     runIdRef.current += 1;
     setSegments([]);
     setFailedSegment(null);
-    // Cancelling discards the debug recording too.
+    // Cancelling discards the recording too.
     void stopRecorder();
     recordingChunksRef.current = [];
     pendingRecordingRef.current = null;
@@ -839,7 +839,7 @@ export function App() {
   // The player teaches us the meter: re-notate this result under
   // it, regenerate the words from the corrected counting, keep
   // the correction for the song, and — when asked — apply it to
-  // past sessions of the same song by re-analysing their debug
+  // past sessions of the same song by re-analysing their
   // recordings. Sessions without a recording get the corrected
   // meter recorded; their old summary is not rewritten from
   // nothing, and the notice says so.
@@ -945,17 +945,17 @@ export function App() {
 
   const recordingStatusText =
     recordingState === "recording"
-      ? "● デバッグ録音中"
+      ? "● 録音中"
       : recordingState === "capped"
-        ? "デバッグ録音は40分で止めたよ（聴くのは続けてる）"
+        ? "録音は40分で止めたよ（聴くのは続けてる）"
         : recordingState === "saving"
-          ? "デバッグ録音を保存してる…"
+          ? "録音を保存してる…"
           : recordingState === "saved"
-            ? "デバッグ録音を保存したよ（記録タブで再生・削除できる）"
+            ? "録音を保存したよ（記録タブで再生・削除できる）"
             : recordingState === "error"
-              ? "デバッグ録音を保存できなかった"
+              ? "録音を保存できなかった"
               : recordingState === "unavailable"
-                ? "この端末ではデバッグ録音が使えなかった"
+                ? "この端末では録音が使えなかった"
                 : null;
   const statusText =
     phase === "listening"
@@ -964,15 +964,15 @@ export function App() {
         : failedSegment
           ? "途中の声かけを作れなかった。下のボタンでもう一度試せるよ。"
           : recordingState === "recording"
-            ? "● デバッグ録音中。止めなくて大丈夫。フレーズの切れ目で言葉にするよ。"
+            ? "● 録音中。止めなくて大丈夫。フレーズの切れ目で言葉にするよ。"
             : recordingState === "unavailable"
-              ? "デバッグ録音は使えなかったけど、聴くのは続けてるよ。止めなくて大丈夫。"
+              ? "録音は使えなかったけど、聴くのは続けてるよ。止めなくて大丈夫。"
               : "止めなくて大丈夫。フレーズの切れ目で言葉にするよ。"
       : phase === "thinking"
         ? "聴いたところを言葉にしてるよ。"
         : phase === "requesting"
           ? "マイクを開いてるよ。"
-          : "止めなくて大丈夫。小さな音でも聴き取るよ。デバッグ録音するね（記録タブで消せる）。";
+          : "止めなくて大丈夫。小さな音でも聴き取るよ。録音するね（記録タブで消せる）。";
 
   // Everything that used to sit in a card under the pitch bar now floats
   // on the bar itself. The grand staff is only a background image for
@@ -1346,7 +1346,7 @@ export function App() {
                     (recordingState !== "idle" || currentRecording) && (
                       <div className="mt-3 rounded-2xl bg-[var(--surface-2)] px-4 py-3">
                         <p className="text-xs font-medium tracking-wide text-[var(--dim)]">
-                          デバッグ録音
+                          録音
                         </p>
                         {recordingStatusText && (
                           <p className="mt-1 text-sm" aria-live="polite">
@@ -1632,7 +1632,7 @@ export function App() {
 
               {orphanRecordings.length > 0 && (
                 <div className="mt-6">
-                  <h3 className="font-voice text-base">デバッグ録音</h3>
+                  <h3 className="font-voice text-base">録音</h3>
                   <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
                     練習記録に紐付いていない録音だよ（検出できなかった回など）。不要になったら消してね。
                   </p>
@@ -2018,7 +2018,7 @@ function correctedFeatures(
 }
 
 /**
- * Apply a taught meter to one past session: re-analyse its debug
+ * Apply a taught meter to one past session: re-analyse its
  * recording when there is one so measures and words are
  * re-derived, otherwise record the corrected meter alone.
  * Returns whether the counting was re-derived.
@@ -2340,12 +2340,12 @@ function SegmentStaff({
   );
 }
 
-// Playback / download / delete for one debug recording, plus
+// Playback / download / delete for one recording, plus
 // re-analysis: the recording is replayed through the listening
 // engine on-device and its written score (bar numbers included)
 // is shown again, so a past session's notation can be looked at
 // and a place named by bar number. Deleting is two-step so a
-// stray tap cannot erase the debug audio.
+// stray tap cannot erase the recorded audio.
 function RecordingControls({
   recording,
   mode,
@@ -2497,7 +2497,7 @@ function RecordingControls({
         controls
         preload="none"
         src={recording.url}
-        aria-label="デバッグ録音を再生する"
+        aria-label="録音を再生する"
         className="w-full"
       />
       <p className="mt-1 text-xs text-[var(--dim)]">
@@ -2527,7 +2527,7 @@ function RecordingControls({
         <div className="mt-2 flex flex-wrap gap-2">
           <a
             href={recording.url}
-            download={`debug-recording-${recording.id}.${ext}`}
+            download={`recording-${recording.id}.${ext}`}
             className="flex min-h-11 items-center rounded-full bg-[var(--surface)] px-5 text-sm text-[var(--text)]"
           >
             ダウンロード
@@ -2748,7 +2748,7 @@ function SessionCard({
       {recording && (
         <div className="mt-3 rounded-2xl bg-[var(--surface-2)] px-4 py-3">
           <p className="text-xs font-medium tracking-wide text-[var(--dim)]">
-            デバッグ録音（この練習の音）
+            録音
           </p>
           <RecordingControls
             recording={recording}

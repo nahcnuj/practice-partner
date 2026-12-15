@@ -1,4 +1,4 @@
-// Re-analysing a saved debug recording on-device: the same
+// Re-analysing a saved recording on-device: the same
 // ListeningEngine, fed frame by frame from the decoded audio
 // instead of the microphone, so a past session's written score
 // and measure numbers can be seen again (and a session saved
@@ -8,7 +8,7 @@
 // stand-in reproducing the Web Audio analyser algorithm
 // (8192-point FFT, Blackman window, 0.55 smoothing, −115 dB
 // floor, as set in App.tsx), stepped at 60 frames per second at
-// the microphone path's ×2 makeup gain — the debug recording
+// the microphone path's ×2 makeup gain — the recording
 // holds the raw microphone signal, before that gain. The test
 // harness in tests/replay.ts uses the same stand-in, so a score
 // re-derived in a test is the score the app shows.
@@ -225,7 +225,7 @@ export async function replaySamplesChunked(
 }
 
 /**
- * Fetch and decode one saved debug recording and re-analyse it
+ * Fetch and decode one saved recording and re-analyse it
  * exactly as a microphone session would have heard it. Throws
  * when the browser cannot decode the recording's format; the
  * caller shows that honestly instead of a blank score.

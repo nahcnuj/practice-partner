@@ -30,7 +30,7 @@ is verified by a labelled test send (`shareSessionToChat` with
 `AnalyserNode`, so the harness supplies a stand-in that reproduces
 the Web Audio analyser algorithm (8192-point FFT, Blackman window,
 0.55 smoothing, −115 dB floor) and steps it at 60 frames per
-second, at the microphone path's ×2 makeup gain — the debug
+second, at the microphone path's ×2 makeup gain — the
 recording holds the raw microphone signal, before that gain. The
 result is the same `FeatureSummary` the result screen is built
 from, so a test can assert on detected notes, the contour words,
@@ -51,7 +51,7 @@ base64 -d fixtures/speaker-scale-2026-12-13.webm.b64 > /tmp/scale.webm
 
 ### speaker-scale-2026-12-13.webm.b64
 
-The user's own debug recording from 2026-12-13, committed as a
+The user's own recording from 2026-12-13, committed as a
 test input with their permission. A one-octave C major scale up
 and down (15 notes), played quietly through a small speaker into
 the phone microphone. It caught two real bugs: the speaker's

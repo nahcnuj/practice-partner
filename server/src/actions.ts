@@ -963,7 +963,7 @@ export const Actions = {
   }),
 
   // A session saved before measure summaries existed gains one
-  // when its debug recording is re-analysed in the records tab:
+  // when its recording is re-analysed in the records tab:
   // the client sends the re-derived summary, the server counts
   // the measures itself (never trusting a client-written text),
   // and only fills a missing summary — a summary counted at
@@ -1019,7 +1019,7 @@ export const Actions = {
   // counting and words right away — measure total, the
   // mountain's bar, and the coaching material all re-derived
   // under the taught meter — and the client applies it to past
-  // sessions of the same song by re-analysing their debug
+  // sessions of the same song by re-analysing their
   // recordings and calling this for each. A session without
   // features at hand (no recording to re-analyse) still gets
   // the corrected meter recorded; its old summary text is left
@@ -1372,7 +1372,7 @@ export const Actions = {
   }),
 
   deleteSession: defineAction({
-    description: "Deletes one past practice session record and its debug recording, if any.",
+    description: "Deletes one past practice session record and its recording, if any.",
     request: z.object({ id: z.number().int().positive() }),
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
@@ -1393,13 +1393,13 @@ export const Actions = {
     },
   }),
 
-  // Debug recording: called at the end of every mic session
+  // Recording: called at the end of every mic session
   // (recording is always on; there is no toggle). The audio is
   // blob linked to the practice session it belongs to, so a
   // detection miss can be checked against what was actually played.
   saveRecording: defineAction({
     description:
-      "Stores one debug recording of a practice session's microphone audio, linked to its session record when there is one.",
+      "Stores one recording of a practice session's microphone audio, linked to its session record when there is one.",
     request: z.object({
       sessionId: z.number().int().positive().nullable().default(null),
       dataBase64: z.string().min(1).max(24_000_000),
@@ -1468,7 +1468,7 @@ export const Actions = {
 
   listRecordings: defineAction({
     description:
-      "Lists saved debug recordings with playback URLs, newest first, each linked to its practice session when there is one.",
+      "Lists saved recordings with playback URLs, newest first, each linked to its practice session when there is one.",
     request: z.object({
       limit: z.number().int().positive().max(100).default(50),
     }),
@@ -1509,7 +1509,7 @@ export const Actions = {
   }),
 
   deleteRecording: defineAction({
-    description: "Deletes one debug recording's audio and its metadata row.",
+    description: "Deletes one recording's audio and its metadata row.",
     request: z.object({ id: z.number().int().positive() }),
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
