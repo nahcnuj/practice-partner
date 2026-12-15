@@ -1746,31 +1746,35 @@ export function App() {
           />
         )}
 
-        <nav
-          className="mx-auto grid w-full max-w-xl shrink-0 grid-cols-2 gap-2 py-2"
-          aria-label="画面の切り替え"
-        >
-          {(
-            [
-              { value: "practice", label: "練習" },
-              { value: "records", label: "記録" },
-            ] as const
-          ).map((option) => (
-            <button
-              key={option.value}
-              type="button"
-              aria-pressed={tab === option.value}
-              onClick={() => (option.value === "records" ? openRecords() : setTab(option.value))}
-              className={`min-h-12 rounded-full text-sm font-medium ${
-                tab === option.value
-                  ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                  : "bg-[var(--surface)] text-[var(--dim)]"
-              }`}
-            >
-              {option.label}
-            </button>
-          ))}
-        </nav>
+        {/* The tab bar is the footer: always at the very bottom,
+            below the scrolling/fixed content and the ad. */}
+        <footer className="mt-auto shrink-0">
+          <nav
+            className="mx-auto grid w-full max-w-xl grid-cols-2 gap-2 py-2"
+            aria-label="画面の切り替え"
+          >
+            {(
+              [
+                { value: "practice", label: "練習" },
+                { value: "records", label: "記録" },
+              ] as const
+            ).map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={tab === option.value}
+                onClick={() => (option.value === "records" ? openRecords() : setTab(option.value))}
+                className={`min-h-12 rounded-full text-sm font-medium ${
+                  tab === option.value
+                    ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                    : "bg-[var(--surface)] text-[var(--dim)]"
+                }`}
+              >
+                {option.label}
+              </button>
+            ))}
+          </nav>
+        </footer>
       </OneScreen>
     </div>
   );
