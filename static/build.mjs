@@ -108,7 +108,13 @@ const result = await Bun.build({
   target: "browser",
   format: "esm",
   minify: true,
-  define: { "process.env.NODE_ENV": '"production"' },
+  define: {
+    "process.env.NODE_ENV": '"production"',
+    // Ad-slot HTML injected under the generated score. Set the
+    // SCORE_AD_HTML environment variable at build time; empty
+    // means no slot is rendered.
+    __SCORE_AD_HTML__: JSON.stringify(process.env.SCORE_AD_HTML ?? ""),
+  },
   naming: { entry: "main-[hash].js" },
   plugins: [aliasPlugin],
 });

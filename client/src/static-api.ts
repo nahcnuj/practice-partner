@@ -32,6 +32,13 @@ import {
 
 export const isStaticBuild = true;
 
+declare const __SCORE_AD_HTML__: string;
+
+// Ad-slot HTML from the SCORE_AD_HTML environment variable,
+// injected at build time by static/build.mjs. Empty when unset,
+// in which case no slot is rendered.
+export const scoreAdHtml: string | null = __SCORE_AD_HTML__ || null;
+
 const STATE_KEY = "practice-partner.static.v1";
 const DB_NAME = "practice-partner-static";
 const RECORDINGS_STORE = "recordings";

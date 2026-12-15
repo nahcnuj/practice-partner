@@ -10,7 +10,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { OneScreen, SafeAreaTopScrim, fileToBase64 } from "@hatch/space-sdk/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
-import { api, isStaticBuild, type ApiResponse } from "./api";
+import { api, isStaticBuild, scoreAdHtml, type ApiResponse } from "./api";
 import {
 DEMO_DURATION_SEC,
 ListeningEngine,
@@ -27,6 +27,40 @@ import { analyzeRecordingUrl, type ReplayResult } from "./replay";
 import { summarizeMeasures } from "../../server/src/measures";
 
 const FIELDS = actionFields<typeof Actions>();
+
+// Ad slot under the generated score. The HTML comes from the
+// SCORE_AD_HTML environment variable at static-build time; when
+// unset (and always in the Space build) nothing renders. Scripts
+// inside the injected HTML are re-created so they actually run
+// (innerHTML alone never executes them), which ad loaders need.
+function ScoreAdSlot() {
+  const ref = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const host = ref.current;
+    if (!host || !scoreAdHtml) return;
+    host.innerHTML = scoreAdHtml;
+    for (const old of Array.from(host.querySelectorAll("script"))) {
+      const script = document.createElement("script");
+      for (const attr of Array.from(old.attributes)) {
+        script.setAttribute(attr.name, attr.value);
+      }
+      script.textContent = old.textContent;
+      old.replaceWith(script);
+    }
+    return () => {
+      host.innerHTML = "";
+    };
+  }, []);
+  if (!scoreAdHtml) return null;
+  return (
+    <div
+      ref={ref}
+      aria-label="広告"
+      className="mt-3 flex w-full max-w-md justify-center overflow-hidden"
+    />
+  );
+}
+
 
 type Mode = "piano" | "band" | "voice" | "other";
 type Phase = "idle" | "requesting" | "listening" | "thinking" | "feedback" | "micError";
@@ -1286,6 +1320,8 @@ export function App() {
                   {barOverlay}
                 </GrandStaff>
               )}
+
+              {phase === "feedback" && result ? <ScoreAdSlot /> : null}
 
               {phase === "feedback" && result ? (
                 <section className="mt-3 flex w-full max-w-md flex-col rounded-3xl bg-[var(--surface)] px-5 py-4">

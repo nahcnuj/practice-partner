@@ -38,6 +38,10 @@ jobs:
       - name: Run tests
         run: bun test tests/static-core.test.ts
       - name: Build static site
+        env:
+          # Ad-slot HTML under the generated score. Set the
+          # SCORE_AD_HTML repository variable to enable it.
+          SCORE_AD_HTML: ${{ vars.SCORE_AD_HTML }}
         run: bun run build:static
       - uses: actions/configure-pages@v5
         with:
