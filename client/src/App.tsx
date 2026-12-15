@@ -39,11 +39,23 @@ const FIELDS = actionFields<typeof Actions>();
 // the tabs stay tappable while the ad is up.
 function AdSlot({ closable = false, onClose }: { closable?: boolean; onClose?: () => void }) {
   if (!scoreAdHtml) return null;
+  // Ref callback (no effect): innerHTML alone never executes
+  // <script>, so re-create script elements to run the ad loader.
+  const mountAd = (host: HTMLDivElement | null) => {
+    if (!host || host.dataset.adMounted) return;
+    host.dataset.adMounted = "1";
+    host.innerHTML = scoreAdHtml;
+    for (const old of Array.from(host.querySelectorAll("script"))) {
+      const script = document.createElement("script");
+      for (const attr of Array.from(old.attributes)) {
+        script.setAttribute(attr.name, attr.value);
+      }
+      script.textContent = old.textContent;
+      old.replaceWith(script);
+    }
+  };
   const ad = (
-    <div
-      className="flex w-full justify-center overflow-hidden"
-      dangerouslySetInnerHTML={{ __html: scoreAdHtml }}
-    />
+    <div ref={mountAd} className="flex w-full justify-center overflow-hidden" />
   );
   if (!closable) {
     return (
