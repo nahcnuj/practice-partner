@@ -2,6 +2,13 @@ name: pages
 
 # Publishes the static (no-Muse) build to GitHub Pages.
 #
+# The published site is the latest release artifact from
+# mahcmuj/practice-partner (practice-partner-static-<version>.zip,
+# attached by the release-static workflow), not a fresh build:
+# this workflow downloads that zip and deploys its contents.
+# Cutting a new release upstream is therefore what updates the
+# public site; re-running this workflow picks up the newest one.
+#
 # This workflow is meant to run in the nahcnuj fork, whose main is
 # the static-publication branch: merging there publishes to
 # www.nahcnuj.work/practice-partner/ (the fork is a project site
@@ -30,20 +37,21 @@ jobs:
     if: github.repository == 'nahcnuj/practice-partner'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "latest"
-      - name: Install dependencies
-        run: bun ci
-      - name: Run tests
-        run: bun test tests/static-core.test.ts
-      - name: Build static site
-        run: bun run build:static
+      - name: Download latest release artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p site
+          gh release download \
+            --repo mahcmuj/practice-partner \
+            --pattern 'practice-partner-static-*.zip' \
+            --dir site
+          cd site && unzip -o 'practice-partner-static-*.zip' && rm 'practice-partner-static-'*.zip
+          ls -la
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: static/dist
+          path: site
 
   deploy:
     if: github.repository == 'nahcnuj/practice-partner'
