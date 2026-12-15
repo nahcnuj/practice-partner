@@ -37,3 +37,30 @@ describe("ad slot static embedding", () => {
     );
   });
 });
+
+describe("ad slot frame", () => {
+  const app = read("client/src/App.tsx");
+  const slot = app.slice(app.indexOf("function AdSlot"), app.indexOf("type Mode"));
+
+  test("full-width responsive breakout is turned off before the loader runs", () => {
+    expect(slot).toContain('ins.dataset.fullWidthResponsive = "false"');
+  });
+
+  test("host, ins, iframe and wrapper divs are forced to the frame width", () => {
+    expect(slot).toContain('set("width", "100%")');
+    expect(slot).toContain('set("max-width", "100%")');
+    expect(slot).toContain('set("margin-left", "0")');
+    expect(slot).toContain('set("margin-right", "0")');
+    expect(slot).toContain("[&_iframe]:!w-full");
+    expect(slot).toContain("[&_ins]:!w-full");
+    expect(slot).toContain("new MutationObserver");
+  });
+
+  test("the modal card width is the explicit ad frame", () => {
+    expect(slot).toContain("w-[min(720px,100%)]");
+  });
+
+  test("the ad is not clipped with overflow hidden", () => {
+    expect(slot).not.toContain("overflow-hidden");
+  });
+});

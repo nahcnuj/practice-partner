@@ -45,12 +45,58 @@ function AdSlot({
   onClose?: () => void;
 }) {
   if (!scoreAdHtml) return null;
+  // The slot frame is the card's inner width, and the ad must fit
+  // inside it. AdSense's full-width-responsive mode deliberately
+  // breaks out of its container to the full screen width (fixed
+  // pixel widths and negative margins in inline styles), which
+  // stylesheet max-width alone cannot hold back. So: turn that
+  // mode off before the loader reads the <ins>, and keep forcing
+  // width/max-width/margins on the elements the loader inserts,
+  // at inline !important priority, so the frame governs the size.
+  // The ad is never clipped with overflow:hidden.
+  const fitAdToFrame = (host: HTMLElement) => {
+    const fit = (el: HTMLElement) => {
+      const style = el.style;
+      const set = (prop: string, value: string) => {
+        if (
+          style.getPropertyValue(prop) !== value ||
+          style.getPropertyPriority(prop) !== "important"
+        ) {
+          style.setProperty(prop, value, "important");
+        }
+      };
+      set("width", "100%");
+      set("max-width", "100%");
+      set("min-width", "0");
+      set("margin-left", "0");
+      set("margin-right", "0");
+    };
+    for (const el of Array.from(host.children)) {
+      if (el instanceof HTMLElement && el.tagName !== "SCRIPT") fit(el);
+    }
+    for (const el of Array.from(host.querySelectorAll("ins, iframe, div"))) {
+      if (el instanceof HTMLElement) fit(el);
+    }
+  };
   // Ref callback (no effect): innerHTML alone never executes
   // <script>, so re-create script elements to run the ad loader.
   const mountAd = (host: HTMLDivElement | null) => {
     if (!host || host.dataset.adMounted) return;
     host.dataset.adMounted = "1";
     host.innerHTML = scoreAdHtml;
+    for (const ins of Array.from(host.querySelectorAll("ins"))) {
+      if (ins.dataset.fullWidthResponsive === "true") {
+        ins.dataset.fullWidthResponsive = "false";
+      }
+    }
+    fitAdToFrame(host);
+    const observer = new MutationObserver(() => fitAdToFrame(host));
+    observer.observe(host, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["style"],
+    });
     for (const old of Array.from(host.querySelectorAll("script"))) {
       const script = document.createElement("script");
       for (const attr of Array.from(old.attributes)) {
@@ -59,18 +105,19 @@ function AdSlot({
       script.textContent = old.textContent;
       old.replaceWith(script);
     }
+    return () => observer.disconnect();
   };
   const ad = (
     <div
       ref={mountAd}
-      className="min-h-0 w-full max-w-full min-w-0 flex-1 [&>*]:!max-w-full [&_div]:!max-w-full [&_iframe]:!block [&_iframe]:!max-h-full [&_iframe]:!max-w-full [&_ins]:!block [&_ins]:!h-full [&_ins]:!max-h-full [&_ins]:!max-w-full [&_ins]:!w-full"
+      className="relative min-h-0 w-full max-w-full min-w-0 flex-1 [&>*]:!mx-0 [&>*]:!w-full [&>*]:!max-w-full [&>*]:!min-w-0 [&_div]:!mx-0 [&_div]:!w-full [&_div]:!max-w-full [&_div]:!min-w-0 [&_iframe]:!mx-0 [&_iframe]:!block [&_iframe]:!w-full [&_iframe]:!max-h-full [&_iframe]:!max-w-full [&_iframe]:!min-w-0 [&_ins]:!mx-0 [&_ins]:!block [&_ins]:!h-full [&_ins]:!w-full [&_ins]:!max-h-full [&_ins]:!max-w-full [&_ins]:!min-w-0"
     />
   );
   if (!closable) {
     return (
       <div
         aria-label="広告"
-        className="relative mx-auto mt-3 flex min-h-0 w-full max-w-[720px] flex-1 overflow-hidden"
+        className="relative mx-auto mt-3 flex min-h-0 w-full max-w-[720px] min-w-0 flex-1"
       >
         {ad}
       </div>
@@ -85,7 +132,7 @@ function AdSlot({
       <dialog
         open
         aria-label="広告"
-        className="relative m-0 flex max-h-full w-full max-w-[720px] min-w-0 flex-col rounded-3xl border-0 bg-[var(--surface)] p-4 text-[var(--text)] shadow-xl"
+        className="relative m-0 box-border flex max-h-full w-[min(720px,100%)] max-w-[720px] min-w-0 flex-col rounded-3xl border-0 bg-[var(--surface)] p-4 text-[var(--text)] shadow-xl"
         onClick={(event) => event.stopPropagation()}
         onCancel={onClose}
       >
