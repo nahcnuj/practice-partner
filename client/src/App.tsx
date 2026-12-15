@@ -57,12 +57,12 @@ function AdSlot({ closable = false, onClose }: { closable?: boolean; onClose?: (
   const ad = (
     <div
       ref={mountAd}
-      className="h-[250px] w-full min-w-[300px] shrink-0 overflow-hidden [&_ins]:!block [&_ins]:!h-[250px] [&_ins]:!w-full"
+      className="max-h-[250px] min-h-[90px] w-full min-w-[300px] flex-1 overflow-hidden [&_ins]:!block [&_ins]:!h-full [&_ins]:!max-h-[250px] [&_ins]:!w-full"
     />
   );
   if (!closable) {
     return (
-      <div aria-label="広告" className="mt-3 w-full" style={{ width: "min(100%, 728px)" }}>
+      <div aria-label="広告" className="mt-3 flex min-h-0 w-full flex-1" style={{ width: "min(100%, 728px)" }}>
         {ad}
       </div>
     );
