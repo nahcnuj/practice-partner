@@ -33,11 +33,17 @@ const FIELDS = actionFields<typeof Actions>();
 // time; when unset (and always in the Space build) nothing
 // renders. The closable form (the records tab) is a modal
 // <dialog> with an unmistakable close affordance: a "とじる"
-// button under the ad and a × at the top right. It is shown with
+// button under the ad and a ✕ at the top right. It is shown with
 // the open attribute (not showModal, which would make the whole
 // page inert): the backdrop stops above the bottom tab bar, so
 // the tabs stay tappable while the ad is up.
-function AdSlot({ closable = false, onClose }: { closable?: boolean; onClose?: () => void }) {
+function AdSlot({
+  closable = false,
+  onClose,
+}: {
+  closable?: boolean;
+  onClose?: () => void;
+}) {
   if (!scoreAdHtml) return null;
   // Ref callback (no effect): innerHTML alone never executes
   // <script>, so re-create script elements to run the ad loader.
@@ -57,12 +63,16 @@ function AdSlot({ closable = false, onClose }: { closable?: boolean; onClose?: (
   const ad = (
     <div
       ref={mountAd}
-      className="min-h-[90px] w-full min-w-[300px] overflow-hidden [&_ins]:!block [&_ins]:!w-full"
+      className="max-h-[250px] min-h-[90px] w-full min-w-[300px] flex-1 overflow-hidden [&_ins]:!block [&_ins]:!h-full [&_ins]:!max-h-[250px] [&_ins]:!w-full"
     />
   );
   if (!closable) {
     return (
-      <div aria-label="広告" className="mt-3 w-full" style={{ width: "min(100%, 728px)" }}>
+      <div
+        aria-label="広告"
+        className="mt-3 flex min-h-0 w-full flex-1"
+        style={{ width: "min(100%, 728px)" }}
+      >
         {ad}
       </div>
     );
@@ -1301,7 +1311,7 @@ export function App() {
               className={
                 phase === "feedback"
                   ? "flex flex-col items-center pb-4 pt-2"
-                  : "flex h-full min-h-0 flex-col items-center justify-center pt-2"
+                  : "flex h-full min-h-0 flex-col items-center pt-2"
               }
             >
               {/* Companion's voice: fixed slot, text swaps in place. */}
@@ -1328,24 +1338,26 @@ export function App() {
                   caption={staffCaption}
                 />
               ) : (
-                <GrandStaff
-                  staffGapSteps={0}
-                  live={barLive}
-                  active={phase === "listening"}
-                  compact={phase === "feedback"}
-                  quantized={quantized}
-                  caption={staffCaption}
-                  noteLabel={phase === "listening" ? (live?.noteLabel ?? null) : null}
-                  placeholder={
-                    phase === "listening"
-                      ? mode === "voice"
-                        ? "声を出すと、音の高さが流れていくよ"
-                        : "弾き始めると、音の高さが流れていくよ"
-                      : null
-                  }
-                >
-                  {barOverlay}
-                </GrandStaff>
+                <div className="flex h-[clamp(220px,42dvh,340px)] w-full shrink-0 justify-center">
+                  <GrandStaff
+                    staffGapSteps={0}
+                    live={barLive}
+                    active={phase === "listening"}
+                    compact={phase === "feedback"}
+                    quantized={quantized}
+                    caption={staffCaption}
+                    noteLabel={phase === "listening" ? (live?.noteLabel ?? null) : null}
+                    placeholder={
+                      phase === "listening"
+                        ? mode === "voice"
+                          ? "声を出すと、音の高さが流れていくよ"
+                          : "弾き始めると、音の高さが流れていくよ"
+                        : null
+                    }
+                  >
+                    {barOverlay}
+                  </GrandStaff>
+                </div>
               )}
 
               {phase === "feedback" && result ? <AdSlot /> : null}
@@ -1580,8 +1592,8 @@ export function App() {
                     </div>
                   </section>
 
-{phase === "idle" || phase === "micError" ? (
-                    <div className="flex justify-center px-2">
+                  {phase === "idle" || phase === "micError" ? (
+                    <div className="flex min-h-0 w-full flex-1 justify-center px-2">
                       <AdSlot />
                     </div>
                   ) : null}
