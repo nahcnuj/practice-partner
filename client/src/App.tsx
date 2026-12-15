@@ -1301,7 +1301,7 @@ export function App() {
               className={
                 phase === "feedback"
                   ? "flex flex-col items-center pb-4 pt-2"
-                  : "flex h-full min-h-0 flex-col items-center justify-center pt-2"
+                  : "flex h-full min-h-0 flex-col items-center pt-2"
               }
             >
               {/* Companion's voice: fixed slot, text swaps in place. */}
@@ -1328,6 +1328,7 @@ export function App() {
                   caption={staffCaption}
                 />
               ) : (
+                <div className="flex h-[clamp(220px,42dvh,340px)] w-full shrink-0 justify-center">
                 <GrandStaff
                   staffGapSteps={0}
                   live={barLive}
@@ -1346,6 +1347,7 @@ export function App() {
                 >
                   {barOverlay}
                 </GrandStaff>
+                </div>
               )}
 
               {phase === "feedback" && result ? <AdSlot /> : null}
