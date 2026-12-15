@@ -230,10 +230,11 @@ export const TIME_SIG_CENTERS_SPACES = { upper: 1.0, lower: 3.0 } as const;
 // never crowd the digits; on the right, enough that the
 // first notehead clears them.
 export function timeSigReserveSpaces(numerator: number): number {
-  // The extra room is mostly on the clef side: the bass
-  // clef's two dots must keep a clear gap from the digits,
-  // not merely avoid touching them.
-  return String(numerator).length * 1.12 + 2.95;
+  // About 0.65 spaces of air on each side of the digits:
+  // enough for the bass clef's dots and the first notehead,
+  // without the signature drifting away from the clefs
+  // (user review, 2026-12-15).
+  return String(numerator).length * 1.12 + 1.35;
 }
 
 // Quarter-rest size: the glyph's ink is 256 units wide and
@@ -1640,47 +1641,6 @@ export function scoreLayout(
       const stretch = minBarWidth / slicesWidth;
       for (const slice of slices) slice.width *= stretch;
     }
-    // Final-bar justification: a long value ending the piece
-    // does not need its full compressed width behind its head
-    // — that stretch read as an empty right side (pianist
-    // review, 2026-12-13). The bar keeps its width, but the
-    // beats the last long value covers shrink toward their
-    // floor and the room moves to the beats before it, so the
-    // final bar's notes spread across the bar and the last
-    // head sits closer to the final barline. A whole-bar
-    // value is centered instead and is left alone.
-    if (bar.end >= quantized.endBeat - 1e-6) {
-      const lastLongStart = events
-        .filter(
-          (event) =>
-            !event.wholeBar &&
-            event.durBeats >= 2 &&
-            barIndexOf(event.beatPos) === bar.index &&
-            event.beatPos > bar.start + 1e-6 &&
-            event.beatPos + event.durBeats >= bar.end - 1e-6,
-        )
-        .reduce<number | null>(
-          (latest, event) =>
-            latest == null || event.beatPos > latest ? event.beatPos : latest,
-          null,
-        );
-      if (lastLongStart != null) {
-        const earlier = slices.filter((slice) => slice.end <= lastLongStart + 1e-6);
-        const covered = slices.filter((slice) => slice.start >= lastLongStart - 1e-6);
-        const earlierWidth = earlier.reduce((sum, slice) => sum + slice.width, 0);
-        const coveredWidth = covered.reduce((sum, slice) => sum + slice.width, 0);
-        const coveredFloor = 0.42 * (bar.end - lastLongStart);
-        const excess = coveredWidth - coveredFloor;
-        if (excess > 1e-6 && earlierWidth > 1e-6 && coveredWidth > 1e-6) {
-          for (const slice of covered) {
-            slice.width *= coveredFloor / coveredWidth;
-          }
-          for (const slice of earlier) {
-            slice.width += excess * (slice.width / earlierWidth);
-          }
-        }
-      }
-    }
     bar.width = slices.reduce((sum, slice) => sum + slice.width, 0);
     bar.beatWidth = bar.width / Math.max(0.25, bar.end - bar.start);
     // Column anchors: each beat boundary at the sum of the
@@ -1804,7 +1764,7 @@ export function scoreLayout(
         offsetInBar(bar, bar.end) - offsetInBar(bar, event.beatPos) - barlineInsetUnits;
       trail = Math.max(
         trail,
-        idealSpacingUnits(event.durBeats) * 0.72 - headToBarline,
+        idealSpacingUnits(event.durBeats) - headToBarline,
       );
     }
     // The final bar carries a small minimum of trailing room,
@@ -2402,6 +2362,13 @@ export function GrandStaff({
       };
     }
     const colors = colorsRef.current;
+    // Paint the whole canvas with the surface color first, so
+    // the clef column's repaint (which masks scrolling notes
+    // behind the clefs) is the same color as the rest of the
+    // staff — no background seam at the clef column edge
+    // (user review, 2026-12-15).
+    g.fillStyle = colors.surface;
+    g.fillRect(0, 0, width, height);
 
     // Draw one Unicode musical symbol with its anchor (glyphs.ts) at
     // (x, y). Scale is in px per font unit (staffSpace / 250 for the
@@ -2671,15 +2638,15 @@ export function GrandStaff({
     // barline to the final barline, dark enough to read as staff
     // lines at every scroll position — nothing fades or clips them
     // partway across.
-    const drawStaffLines = () => {
+    const drawStaffLines = (fromX = 30, toX?: number) => {
       g.strokeStyle = compact ? colors.text : colors.dim;
       g.globalAlpha = compact ? 0.52 : 0.34;
       g.lineWidth = compact ? 1.1 : 1;
       for (const step of [...TREBLE_LINES, ...BASS_LINES]) {
         const y = Math.round(yForStep(step)) + 0.5;
         g.beginPath();
-        g.moveTo(30, y);
-        g.lineTo(Math.min(width - 8, staffLineEndX), y);
+        g.moveTo(fromX, y);
+        g.lineTo(Math.min(width - 8, staffLineEndX, toX ?? width), y);
         g.stroke();
       }
       g.globalAlpha = 1;
@@ -4474,10 +4441,11 @@ export function GrandStaff({
     // over the bars. Glyph units: 250 per staff space, baseline on the
     // staff's bottom line, y up.
     g.fillStyle = colors.surface;
-    g.globalAlpha = 0.92;
     g.fillRect(0, 0, clefColumn, height);
-    g.globalAlpha = 1;
-    drawStaffLines();
+    // Redraw only the masked segment: redrawing the full width
+    // double-strokes the translucent lines right of the clef
+    // column, leaving a visible step in line darkness there.
+    drawStaffLines(30, clefColumn - 0.5);
 
     const trebleBottomY = yForStep(TREBLE_LINES[0] ?? 30);
     const bassBottomY = yForStep(BASS_LINES[0] ?? 18);
@@ -4540,7 +4508,7 @@ export function GrandStaff({
       // two dots and the digits. The outlines are forced
       // because the digits served beside Noto Music sit on a
       // different baseline (see drawGlyph).
-      const sigX = clefColumn - timeSigWidth / 2 + staffSpace * 0.3;
+      const sigX = clefColumn - timeSigWidth / 2;
       // Ordinary black, full ink: a time signature is notation,
       // not a caption (pianist review, 2026-12-13).
       g.fillStyle = colors.text;
