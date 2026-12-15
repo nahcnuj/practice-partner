@@ -339,12 +339,14 @@ GitHub Pages への公開手順（fork 側で一度だけ）:
    「Sync fork」で mahcmuj の `main`（Space 版）を取り込むと
    静的版が上書きされるので、同期はしないこと。
 
-広告（AdSense）について: 現時点では広告コードは入れて
-いない。置く場合は `static/index.html` のコメント位置
-（アプリの固定レイアウトの外）にローダーと広告ユニットを
-入れる想定。練習画面はスクロールなしの固定レイアウト
-なので、広告は結果・記録画面側か画面下の別枠に置き、
-練習中の表示を押し下げないこと。
+広告について: 生成された楽譜（振り返り画面）のすぐ下と、
+記録タブを開いたとき（「とじる」と右上の×で閉じられる）に
+広告枠があり、ビルド時の環境変数 `SCORE_AD_HTML` のHTMLが
+そのまま注入される（中の `<script>` も実行される）。
+未設定なら枠自体が出ない。GitHub Pages公開では、fork側
+リポジトリの Settings → Secrets and variables → Actions →
+Variables に `SCORE_AD_HTML` を設定すると、pagesワークフロー
+がビルド時に渡す。Space版には広告は出ない。
 
 ## Dependencies and CI
 

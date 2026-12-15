@@ -10,7 +10,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { OneScreen, SafeAreaTopScrim, fileToBase64 } from "@hatch/space-sdk/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
-import { api, isStaticBuild, type ApiResponse } from "./api";
+import { api, isStaticBuild, scoreAdHtml, type ApiResponse } from "./api";
 import {
 DEMO_DURATION_SEC,
 ListeningEngine,
@@ -27,6 +27,64 @@ import { analyzeRecordingUrl, type ReplayResult } from "./replay";
 import { summarizeMeasures } from "../../server/src/measures";
 
 const FIELDS = actionFields<typeof Actions>();
+
+// Ad slot. The HTML comes from the SCORE_AD_HTML environment
+// variable, embedded statically into the bundle at static-build
+// time; when unset (and always in the Space build) nothing
+// renders. The closable form (the records tab) is a modal
+// <dialog> with an unmistakable close affordance: a "とじる"
+// button under the ad and a × at the top right. It is shown with
+// the open attribute (not showModal, which would make the whole
+// page inert): the backdrop stops above the bottom tab bar, so
+// the tabs stay tappable while the ad is up.
+function AdSlot({ closable = false, onClose }: { closable?: boolean; onClose?: () => void }) {
+  if (!scoreAdHtml) return null;
+  const ad = (
+    <div
+      className="flex w-full justify-center overflow-hidden"
+      dangerouslySetInnerHTML={{ __html: scoreAdHtml }}
+    />
+  );
+  if (!closable) {
+    return (
+      <div aria-label="広告" className="mt-3 w-full max-w-md">
+        {ad}
+      </div>
+    );
+  }
+  return (
+    <div
+      className="fixed inset-x-0 top-0 z-40 flex items-center justify-center bg-black/40 px-5"
+      style={{ bottom: "calc(76px + env(safe-area-inset-bottom))" }}
+      onClick={onClose}
+    >
+      <dialog
+        open
+        aria-label="広告"
+        className="relative m-0 w-full max-w-md rounded-3xl border-0 bg-[var(--surface)] p-4 text-[var(--text)] shadow-xl"
+        onClick={(event) => event.stopPropagation()}
+        onCancel={onClose}
+      >
+        <button
+          type="button"
+          aria-label="広告をとじる"
+          onClick={onClose}
+          className="absolute -top-2 right-0 z-10 flex h-11 w-11 items-center justify-center rounded-full bg-[var(--surface)] text-xl leading-none text-[var(--dim)] shadow"
+        >
+          {"\u2715\uFE0E"}
+        </button>
+        {ad}
+        <button
+          type="button"
+          onClick={onClose}
+          className="mt-2 min-h-11 w-full rounded-full bg-[var(--surface-2)] px-4 text-sm font-medium text-[var(--dim)]"
+        >
+          とじる
+        </button>
+      </dialog>
+    </div>
+  );
+}
 
 type Mode = "piano" | "band" | "voice" | "other";
 type Phase = "idle" | "requesting" | "listening" | "thinking" | "feedback" | "micError";
@@ -187,6 +245,11 @@ export function App() {
     .reduce((sum, s) => sum + s.durationSec, 0);
 
   const [tab, setTab] = useState<"practice" | "records">("practice");
+  const [recordsAdOpen, setRecordsAdOpen] = useState(false);
+  const openRecords = () => {
+    setRecordsAdOpen(true);
+    setTab("records");
+  };
   const [phase, setPhase] = useState<Phase>("idle");
   const [mode, setMode] = useState<Mode>("piano");
   const [memo, setMemo] = useState("");
@@ -1287,6 +1350,8 @@ export function App() {
                 </GrandStaff>
               )}
 
+              {phase === "feedback" && result ? <AdSlot /> : null}
+
               {phase === "feedback" && result ? (
                 <section className="mt-3 flex w-full max-w-md flex-col rounded-3xl bg-[var(--surface)] px-5 py-4">
                   {result.source === "demo" && (
@@ -1451,7 +1516,7 @@ export function App() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setTab("records")}
+                        onClick={openRecords}
                         className="min-h-11 flex-1 rounded-full bg-[var(--surface-2)] px-4 text-sm text-[var(--dim)]"
                       >
                         記録タブで見る
@@ -1589,6 +1654,10 @@ export function App() {
                 )}
               </div>
 
+              {recordsAdOpen && (
+                <AdSlot closable onClose={() => setRecordsAdOpen(false)} />
+              )}
+
               {sessionsQuery.isPending && <p className="mt-4 text-sm text-[var(--dim)]">読み込んでる…</p>}
               {sessionsQuery.isError && (
                 <div className="mt-4 rounded-2xl bg-[var(--surface)] px-5 py-4">
@@ -1693,7 +1762,7 @@ export function App() {
               key={option.value}
               type="button"
               aria-pressed={tab === option.value}
-              onClick={() => setTab(option.value)}
+              onClick={() => (option.value === "records" ? openRecords() : setTab(option.value))}
               className={`min-h-12 rounded-full text-sm font-medium ${
                 tab === option.value
                   ? "bg-[var(--accent)] text-[var(--on-accent)]"

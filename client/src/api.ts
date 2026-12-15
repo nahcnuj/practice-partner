@@ -16,6 +16,10 @@ export const api = createActionClient<typeof Actions>();
 // to hide the Muse-only surfaces (chat handoff, auto-update).
 export const isStaticBuild = false;
 
+// HTML injected under the generated score in the static build
+// (ad slot). Always null in the Space build.
+export const scoreAdHtml: string | null = null;
+
 // Re-exported for convenience so client code can do
 //
 //     import { api, type ApiResponse } from "./api";
