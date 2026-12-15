@@ -1450,7 +1450,7 @@ export function App() {
                   <section className="relative z-10 mt-2 flex shrink-0 flex-col items-center">
                     <div
                       className="relative flex items-center justify-center"
-                      style={{ width: "min(88vw, 420px)" }}
+                      style={{ width: "min(88vw, 720px)" }}
                     >
                       {phase === "thinking" ? (
                         <div
