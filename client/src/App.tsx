@@ -28,12 +28,14 @@ import { summarizeMeasures } from "../../server/src/measures";
 
 const FIELDS = actionFields<typeof Actions>();
 
-// Ad slot under the generated score. The HTML comes from the
-// SCORE_AD_HTML environment variable at static-build time; when
-// unset (and always in the Space build) nothing renders. Scripts
-// inside the injected HTML are re-created so they actually run
-// (innerHTML alone never executes them), which ad loaders need.
-function ScoreAdSlot() {
+// Ad slot. The HTML comes from the SCORE_AD_HTML environment
+// variable at static-build time; when unset (and always in the
+// Space build) nothing renders. Scripts inside the injected HTML
+// are re-created so they actually run (innerHTML alone never
+// executes them), which ad loaders need. The closable form (the
+// records tab) shows an unmistakable close affordance: a "とじる"
+// button under the ad and a × at the top right.
+function AdSlot({ closable = false, onClose }: { closable?: boolean; onClose?: () => void }) {
   const ref = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const host = ref.current;
@@ -52,15 +54,36 @@ function ScoreAdSlot() {
     };
   }, []);
   if (!scoreAdHtml) return null;
+  if (!closable) {
+    return (
+      <div
+        ref={ref}
+        aria-label="広告"
+        className="mt-3 flex w-full max-w-md justify-center overflow-hidden"
+      />
+    );
+  }
   return (
-    <div
-      ref={ref}
-      aria-label="広告"
-      className="mt-3 flex w-full max-w-md justify-center overflow-hidden"
-    />
+    <div className="relative mt-3 w-full" aria-label="広告">
+      <button
+        type="button"
+        aria-label="広告をとじる"
+        onClick={onClose}
+        className="absolute -top-2 right-0 z-10 flex h-11 w-11 items-center justify-center rounded-full bg-[var(--surface)] text-xl leading-none text-[var(--dim)] shadow"
+      >
+        ×
+      </button>
+      <div ref={ref} className="flex w-full justify-center overflow-hidden" />
+      <button
+        type="button"
+        onClick={onClose}
+        className="mt-2 min-h-11 w-full rounded-full bg-[var(--surface)] px-4 text-sm font-medium text-[var(--dim)]"
+      >
+        とじる
+      </button>
+    </div>
   );
 }
-
 
 type Mode = "piano" | "band" | "voice" | "other";
 type Phase = "idle" | "requesting" | "listening" | "thinking" | "feedback" | "micError";
@@ -221,6 +244,11 @@ export function App() {
     .reduce((sum, s) => sum + s.durationSec, 0);
 
   const [tab, setTab] = useState<"practice" | "records">("practice");
+  const [recordsAdOpen, setRecordsAdOpen] = useState(false);
+  const openRecords = () => {
+    setRecordsAdOpen(true);
+    setTab("records");
+  };
   const [phase, setPhase] = useState<Phase>("idle");
   const [mode, setMode] = useState<Mode>("piano");
   const [memo, setMemo] = useState("");
@@ -1321,7 +1349,7 @@ export function App() {
                 </GrandStaff>
               )}
 
-              {phase === "feedback" && result ? <ScoreAdSlot /> : null}
+              {phase === "feedback" && result ? <AdSlot /> : null}
 
               {phase === "feedback" && result ? (
                 <section className="mt-3 flex w-full max-w-md flex-col rounded-3xl bg-[var(--surface)] px-5 py-4">
@@ -1487,7 +1515,7 @@ export function App() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setTab("records")}
+                        onClick={openRecords}
                         className="min-h-11 flex-1 rounded-full bg-[var(--surface-2)] px-4 text-sm text-[var(--dim)]"
                       >
                         記録タブで見る
@@ -1625,6 +1653,10 @@ export function App() {
                 )}
               </div>
 
+              {recordsAdOpen && (
+                <AdSlot closable onClose={() => setRecordsAdOpen(false)} />
+              )}
+
               {sessionsQuery.isPending && <p className="mt-4 text-sm text-[var(--dim)]">読み込んでる…</p>}
               {sessionsQuery.isError && (
                 <div className="mt-4 rounded-2xl bg-[var(--surface)] px-5 py-4">
@@ -1729,7 +1761,7 @@ export function App() {
               key={option.value}
               type="button"
               aria-pressed={tab === option.value}
-              onClick={() => setTab(option.value)}
+              onClick={() => (option.value === "records" ? openRecords() : setTab(option.value))}
               className={`min-h-12 rounded-full text-sm font-medium ${
                 tab === option.value
                   ? "bg-[var(--accent)] text-[var(--on-accent)]"
