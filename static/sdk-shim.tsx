@@ -61,7 +61,9 @@ export function OneScreen({
   const style: CSSProperties = {
     display: "flex",
     flexDirection: "column",
-    height: "100dvh",
+    height: "100%",
+    flex: "1 1 auto",
+    minHeight: 0,
     maxWidth,
     marginInline: "auto",
     width: "100%",

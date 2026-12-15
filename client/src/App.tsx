@@ -63,15 +63,14 @@ function AdSlot({
   const ad = (
     <div
       ref={mountAd}
-      className="min-h-0 w-full flex-1 [&_ins]:!block [&_ins]:!h-full [&_ins]:!w-full"
+      className="min-h-0 w-full flex-1 [&_iframe]:!max-h-full [&_ins]:!block [&_ins]:!h-full [&_ins]:!max-h-full [&_ins]:!w-full"
     />
   );
   if (!closable) {
     return (
       <div
         aria-label="広告"
-        className="mt-3 flex min-h-0 w-full flex-1"
-        style={{ width: "min(100%, 728px)" }}
+        className="mx-auto mt-3 flex min-h-0 w-full max-w-[720px] flex-1"
       >
         {ad}
       </div>
@@ -86,7 +85,7 @@ function AdSlot({
       <dialog
         open
         aria-label="広告"
-        className="relative m-0 w-full max-w-md rounded-3xl border-0 bg-[var(--surface)] p-4 text-[var(--text)] shadow-xl"
+        className="relative m-0 flex max-h-full w-full max-w-[720px] flex-col rounded-3xl border-0 bg-[var(--surface)] p-4 text-[var(--text)] shadow-xl"
         onClick={(event) => event.stopPropagation()}
         onCancel={onClose}
       >
@@ -1296,7 +1295,7 @@ export function App() {
 
 
   return (
-    <div className="bg-[var(--bg)] text-[var(--text)]">
+    <div className="flex h-dvh min-h-0 flex-col overflow-hidden bg-[var(--bg)] text-[var(--text)]">
       <SafeAreaTopScrim backgroundColor="var(--bg)" />
       {/* Wide screens get the width: the practice column and the
           records list keep their own narrow measure inside, but a
@@ -1319,7 +1318,7 @@ export function App() {
                   line-clamp-2 painted a half-visible third line on a
                   real phone. The slot is fixed; inside it the previous
                   next step gets up to three full lines. */}
-              {!(isStaticBuild && phase !== "feedback" && !bubble) && (
+              {!(!bubble && phase !== "feedback") && (
               <section
                 aria-live="polite"
                 className="flex h-[clamp(104px,15dvh,128px)] w-full max-w-md shrink-0 flex-col items-center justify-center overflow-hidden px-2 text-center"
@@ -1340,7 +1339,7 @@ export function App() {
                   caption={staffCaption}
                 />
               ) : (
-                <div className="flex h-[clamp(220px,42dvh,340px)] w-full shrink-0 justify-center">
+                <div className="flex h-[clamp(220px,42dvh,340px)] min-h-0 w-full shrink justify-center">
                   <GrandStaff
                     staffGapSteps={0}
                     live={barLive}
@@ -1543,7 +1542,7 @@ export function App() {
                   <section className="relative z-10 mt-2 flex shrink-0 flex-col items-center">
                     <div
                       className="relative flex items-center justify-center"
-                      style={{ width: "min(88vw, 420px)" }}
+                      style={{ width: "min(88vw, 720px)" }}
                     >
                       {phase === "thinking" ? (
                         <div
@@ -1595,7 +1594,7 @@ export function App() {
                   </section>
 
                   {phase === "idle" || phase === "micError" ? (
-                    <div className="mt-3 flex min-h-0 w-full flex-1 justify-center px-2">
+                    <div className="mx-auto mt-3 flex min-h-0 w-full max-w-[720px] flex-1 justify-center">
                       <AdSlot />
                     </div>
                   ) : null}
@@ -1754,9 +1753,9 @@ export function App() {
 
         {/* The tab bar is the footer: always at the very bottom,
             below the scrolling/fixed content and the ad. */}
-        <footer className="mt-auto shrink-0">
+        <footer className="relative z-50 mt-auto shrink-0 bg-[var(--bg)]">
           <nav
-            className="mx-auto grid w-full max-w-xl grid-cols-2 gap-2 py-2"
+            className="mx-auto grid w-full max-w-[720px] grid-cols-2 gap-2 py-2"
             aria-label="画面の切り替え"
           >
             {(
