@@ -28,6 +28,9 @@ jobs:
   build:
     if: github.repository == 'nahcnuj/practice-partner'
     runs-on: ubuntu-latest
+    # The github-pages environment holds SCORE_AD_HTML; without
+    # naming the environment here its variables are not visible.
+    environment: github-pages
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
@@ -40,7 +43,8 @@ jobs:
       - name: Build static site
         env:
           # Ad-slot HTML under the generated score. Set the
-          # SCORE_AD_HTML repository variable to enable it.
+          # SCORE_AD_HTML variable (github-pages environment)
+          # to enable it.
           SCORE_AD_HTML: ${{ vars.SCORE_AD_HTML }}
         run: bun run build:static
       - uses: actions/configure-pages@v5

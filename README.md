@@ -344,7 +344,7 @@ GitHub Pages への公開手順（fork 側で一度だけ）:
 広告枠があり、ビルド時の環境変数 `SCORE_AD_HTML` のHTMLが
 そのまま注入される（中の `<script>` も実行される）。
 未設定なら枠自体が出ない。GitHub Pages公開では、fork側
-リポジトリの Settings → Secrets and variables → Actions →
+リポジトリの Settings → Environments → github-pages の
 Variables に `SCORE_AD_HTML` を設定すると、pagesワークフロー
 がビルド時に渡す。Space版には広告は出ない。
 
