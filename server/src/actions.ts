@@ -1393,8 +1393,8 @@ export const Actions = {
     },
   }),
 
-  // Debug recording: only ever called when the user left the
-  // visible debug-recording toggle on. The audio is stored as a
+  // Debug recording: called at the end of every mic session
+  // (recording is always on; there is no toggle). The audio is
   // blob linked to the practice session it belongs to, so a
   // detection miss can be checked against what was actually played.
   saveRecording: defineAction({

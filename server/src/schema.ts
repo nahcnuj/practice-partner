@@ -2,9 +2,8 @@ import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 // One finished listening session: the language-ized summary of the
 // performance (duration, onsets, pauses, register balance) plus the
-// coaching words it produced. Audio itself is stored only as an
-// explicit debug recording (see recordings below), never by default
-// in the session row.
+// coaching words it produced. Audio itself is stored only as a
+// debug recording (see recordings below), never in the session row.
 export const sessions = sqliteTable("sessions", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   mode: text("mode", { enum: ["piano", "band", "voice", "other"] }).notNull(),
@@ -64,10 +63,10 @@ export const chatShares = sqliteTable("chat_shares", {
     .$defaultFn(() => new Date()),
 });
 
-// One debug recording of a practice session's microphone audio,
-// kept only because the user explicitly asked for debug recording
-// (a visible toggle, an on-screen recording indicator, and
-// playback / download / delete in the records tab). The audio bytes
+// One debug recording of a practice session's microphone audio.
+// Every mic session is recorded (no on/off toggle; an on-screen
+// recording indicator shows it, and the records tab offers
+// playback / download / delete). The audio bytes
 // live in ctx.blobs under blobKey; this row is the metadata and the
 // link to the practice session it belongs to (null when detection
 // heard too little to save a session — exactly the case a debug

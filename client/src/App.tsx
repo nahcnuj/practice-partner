@@ -211,9 +211,10 @@ export function App() {
     source: "mic" | "demo";
   } | null>(null);
   const [segments, setSegments] = useState<SegmentWords[]>([]);
-  // Debug recording is on because the user asked for it, and stays
-  // a visible toggle: turning it off means no audio is kept at all.
-  const [debugRecord, setDebugRecord] = useState(true);
+  // Debug recording always runs with a mic session (no on/off
+  // toggle); the on-screen indicator shows it throughout, and
+  // the saved file can be played, downloaded, or deleted in
+  // the records tab.
   const [recordingState, setRecordingState] = useState<RecordingState>("idle");
   const [savedRecordingId, setSavedRecordingId] = useState<number | null>(null);
   const [verbalizing, setVerbalizing] = useState(false);
@@ -321,8 +322,6 @@ export function App() {
   modeRef.current = mode;
   const memoRef = useRef(memo);
   memoRef.current = memo;
-  const debugRecordRef = useRef(debugRecord);
-  debugRecordRef.current = debugRecord;
 
   // Upload the finished debug recording, linked to its session when
   // one was saved. Kept in a ref until it succeeds so a failed
@@ -644,52 +643,50 @@ export function App() {
           const micSource = ctx.createMediaStreamSource(stream);
           micSource.connect(input);
 
-          // Debug recording of the raw microphone audio, only
-          // when the visible toggle is on. The indicator in the
-          // status line shows it for the whole session; the file
-          // is saved with the session record at the end and can
-          // be played, downloaded, or deleted in the records tab.
-          if (debugRecordRef.current) {
-            try {
-              if (typeof MediaRecorder === "undefined") {
-                throw new Error("no-media-recorder");
-              }
-              const mimeType = [
-                "audio/webm;codecs=opus",
-                "audio/webm",
-                "audio/mp4",
-                "audio/ogg;codecs=opus",
-              ].find((candidate) => MediaRecorder.isTypeSupported(candidate));
-              const recorder = new MediaRecorder(stream, {
-                ...(mimeType ? { mimeType } : {}),
-                audioBitsPerSecond: 48000,
-              });
-              recordingChunksRef.current = [];
-              recorder.ondataavailable = (event) => {
-                if (event.data.size > 0) recordingChunksRef.current.push(event.data);
-              };
-              recorderRef.current = recorder;
-              recordingStartedAtRef.current = Date.now();
-              recorder.start(1000);
-              setRecordingState("recording");
-              // Cap the debug file at 40 minutes; listening itself
-              // continues either way.
-              recordingCapTimerRef.current = window.setTimeout(() => {
-                void stopRecorder().then((blob) => {
-                  if (blob && blob.size > 0) {
-                    pendingRecordingRef.current = {
-                      blob,
-                      durationSec: 40 * 60,
-                      sessionId: null,
-                    };
-                  }
-                  setRecordingState("capped");
-                });
-              }, 40 * 60 * 1000);
-            } catch {
-              recorderRef.current = null;
-              setRecordingState("unavailable");
+          // Debug recording of the raw microphone audio always
+          // runs with a mic session. The indicator in the status
+          // line shows it for the whole session; the file is
+          // saved with the session record at the end and can be
+          // played, downloaded, or deleted in the records tab.
+          try {
+            if (typeof MediaRecorder === "undefined") {
+              throw new Error("no-media-recorder");
             }
+            const mimeType = [
+              "audio/webm;codecs=opus",
+              "audio/webm",
+              "audio/mp4",
+              "audio/ogg;codecs=opus",
+            ].find((candidate) => MediaRecorder.isTypeSupported(candidate));
+            const recorder = new MediaRecorder(stream, {
+              ...(mimeType ? { mimeType } : {}),
+              audioBitsPerSecond: 48000,
+            });
+            recordingChunksRef.current = [];
+            recorder.ondataavailable = (event) => {
+              if (event.data.size > 0) recordingChunksRef.current.push(event.data);
+            };
+            recorderRef.current = recorder;
+            recordingStartedAtRef.current = Date.now();
+            recorder.start(1000);
+            setRecordingState("recording");
+            // Cap the debug file at 40 minutes; listening itself
+            // continues either way.
+            recordingCapTimerRef.current = window.setTimeout(() => {
+              void stopRecorder().then((blob) => {
+                if (blob && blob.size > 0) {
+                  pendingRecordingRef.current = {
+                    blob,
+                    durationSec: 40 * 60,
+                    sessionId: null,
+                  };
+                }
+                setRecordingState("capped");
+              });
+            }, 40 * 60 * 1000);
+          } catch {
+            recorderRef.current = null;
+            setRecordingState("unavailable");
           }
         }
 
@@ -975,9 +972,7 @@ export function App() {
         ? "聴いたところを言葉にしてるよ。"
         : phase === "requesting"
           ? "マイクを開いてるよ。"
-          : debugRecord
-            ? "止めなくて大丈夫。小さな音でも聴き取るよ。デバッグ録音するね（記録タブで消せる）。"
-            : "止めなくて大丈夫。小さな音でも聴き取るよ。触れる音は除くね。録音はしないよ。";
+          : "止めなくて大丈夫。小さな音でも聴き取るよ。デバッグ録音するね（記録タブで消せる）。";
 
   // Everything that used to sit in a card under the pitch bar now floats
   // on the bar itself. The grand staff is only a background image for
@@ -1570,23 +1565,6 @@ export function App() {
                           className="min-h-11 whitespace-nowrap rounded-full bg-[var(--surface)] px-4 text-sm text-[var(--dim)]"
                         >
                           デモの音で試す
-                        </button>
-                        <button
-                          type="button"
-                          aria-pressed={debugRecord}
-                          aria-label={
-                            debugRecord
-                              ? "デバッグ録音をする。押すとしないに切り替わる"
-                              : "デバッグ録音をしない。押すとするに切り替わる"
-                          }
-                          onClick={() => setDebugRecord((value) => !value)}
-                          className={`min-h-11 whitespace-nowrap rounded-full px-4 text-sm ${
-                            debugRecord
-                              ? "bg-[var(--accent-soft)] font-medium text-[var(--text)]"
-                              : "bg-[var(--surface)] text-[var(--dim)]"
-                          }`}
-                        >
-                          {debugRecord ? "● デバッグ録音：する" : "デバッグ録音：しない"}
                         </button>
                       </>
                     ) : null}
