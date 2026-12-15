@@ -63,7 +63,7 @@ function AdSlot({
   const ad = (
     <div
       ref={mountAd}
-      className="max-h-[250px] min-h-0 w-full flex-1 [&_ins]:!block [&_ins]:!h-full [&_ins]:!max-h-[250px] [&_ins]:!w-full"
+      className="max-h-[250px] min-h-0 w-full flex-1 [&_ins]:!block [&_ins]:!h-full [&_ins]:!max-h-[250px] [&_ins]:!w-full [&_iframe]:!max-h-full"
     />
   );
   if (!closable) {
@@ -1599,7 +1599,11 @@ export function App() {
                   ) : null}
 
                   {/* Controls row: fixed height in every phase. */}
-                  <div className="mt-1 flex h-11 shrink-0 items-center justify-center gap-2">
+                  <div
+                    className={`mt-1 flex shrink-0 items-center justify-center gap-2 ${
+                      isStaticBuild && phase !== "listening" ? "h-0" : "h-11"
+                    }`}
+                  >
                     {phase === "listening" ? (
                       <>
                         <button
