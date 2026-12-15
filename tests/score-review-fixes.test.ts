@@ -193,9 +193,13 @@ describe("time signature digits", () => {
     expect(TIME_SIG_DIGIT_WIDTH_SPACES).toBeGreaterThan(0.98);
     expect(TIME_SIG_DIGIT_WIDTH_SPACES).toBeLessThan(1.12);
     // The reserve leaves clear air for the bass clef's dots
-    // on the left and the first notehead on the right.
+    // on the left and the first notehead on the right, without
+    // drifting away from the clefs (user review, 2026-12-15).
     expect(timeSigReserveSpaces(4)).toBeGreaterThan(
-      TIME_SIG_DIGIT_WIDTH_SPACES + 2.8,
+      TIME_SIG_DIGIT_WIDTH_SPACES + 1.2,
+    );
+    expect(timeSigReserveSpaces(4)).toBeLessThan(
+      TIME_SIG_DIGIT_WIDTH_SPACES + 1.6,
     );
     expect(timeSigReserveSpaces(12)).toBeGreaterThan(timeSigReserveSpaces(4));
   });

@@ -71,18 +71,17 @@ describe("dense score layout", () => {
   });
 
   test("the final bar keeps clear air, without standing empty", () => {
-    // A half note ending the final bar keeps at least 72% of
-    // its engraving-ratio width between its head and the final
+    // A half note ending the final bar keeps its full
+    // engraving-ratio width between its head and the final
     // barline (which sits a 0.46-unit inset before the end of
-    // the grid) — clear of the double bar, but not the full
-    // ratio width plus air that left the final bar's right
-    // side empty (pianist review, 2026-12-13).
+    // the grid) — 72% read too short (user review,
+    // 2026-12-15).
     const finalHalf = overlay([note(72, 0, 1), note(74, 1, 1), note(76, 2, 2)]);
     const layout = scoreLayout(finalHalf, accidentalNeeds(finalHalf));
     const headToFinalBarline =
       layout.totalUnits - layout.unitsAt(2) - 0.46;
-    expect(headToFinalBarline).toBeGreaterThan(0.8);
-    expect(headToFinalBarline).toBeLessThan(1.1);
+    expect(headToFinalBarline).toBeGreaterThanOrEqual(0.78 * 1.5 - 1e-6);
+    expect(headToFinalBarline).toBeLessThan(1.35);
   });
 
   test("dense sixteenth chords with accidentals and seconds widen the bar", () => {
