@@ -286,10 +286,6 @@ GitHub Pages のプロジェクトサイトとして
 （開発の主は mahcmuj 側。静的版の変更は mahcmuj の
 `static-pages` ブランチで進め、fork へ PR する）。
 
-リリースには静的版の成果物 `practice-partner-static-<version>.zip`
-も載る（`release-static` ワークフローが `static-pages` を
-ビルドして添付する）。解凍してそのまま静的ホスティングに
-置けば、fork や Pages の設定なしでも使える。
 
 Space 版との違い:
 
@@ -334,14 +330,14 @@ GitHub Pages への公開手順（fork 側で一度だけ）:
    ユーザーサイト（nahcnuj.github.io）側の
    `www.nahcnuj.work` を引き継ぐので、fork 側では設定しない。
 3. 静的版の PR を fork の `main` にマージする。
-   `.github/workflows/pages.yml` が mahcmuj 側の最新リリースの
-   成果物（静的版 zip）をダウンロードして Pages へ
-   デプロイする（fork 側ではビルドしない）（ワークフローは
+   `.github/workflows/pages.yml` がビルドして Pages へ
+   デプロイする（ワークフローは
    `nahcnuj/practice-partner` でのみ動くようガードしてある。
    公開リポジトリを変える場合はガードも書き換える）。
-4. 以後の更新は、mahcmuj 側で新しいリリースを切ってから
-   fork 側で `pages` ワークフローを再実行する（最新リリースの
-   成果物が公開される）。
+4. 以後の更新は、mahcmuj 側 `static-pages` ブランチの
+   変更を fork へ PR → マージで公開される。fork の
+   「Sync fork」で mahcmuj の `main`（Space 版）を取り込むと
+   静的版が上書きされるので、同期はしないこと。
 
 広告（AdSense）について: 現時点では広告コードは入れて
 いない。置く場合は `static/index.html` のコメント位置
