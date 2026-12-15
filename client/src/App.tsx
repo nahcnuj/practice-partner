@@ -63,7 +63,7 @@ function AdSlot({
   const ad = (
     <div
       ref={mountAd}
-      className="min-h-0 w-full flex-1 [&_iframe]:!max-h-full [&_ins]:!block [&_ins]:!h-full [&_ins]:!max-h-full [&_ins]:!w-full"
+      className="min-h-0 w-full max-w-full min-w-0 flex-1 [&>*]:!max-w-full [&_div]:!max-w-full [&_iframe]:!block [&_iframe]:!max-h-full [&_iframe]:!max-w-full [&_ins]:!block [&_ins]:!h-full [&_ins]:!max-h-full [&_ins]:!max-w-full [&_ins]:!w-full"
     />
   );
   if (!closable) {
@@ -85,23 +85,27 @@ function AdSlot({
       <dialog
         open
         aria-label="広告"
-        className="relative m-0 flex max-h-full w-full max-w-[720px] flex-col rounded-3xl border-0 bg-[var(--surface)] p-4 text-[var(--text)] shadow-xl"
+        className="relative m-0 flex max-h-full w-full max-w-[720px] min-w-0 flex-col rounded-3xl border-0 bg-[var(--surface)] p-4 text-[var(--text)] shadow-xl"
         onClick={(event) => event.stopPropagation()}
         onCancel={onClose}
       >
-        <button
-          type="button"
-          aria-label="広告をとじる"
-          onClick={onClose}
-          className="absolute -top-2 right-0 z-10 flex h-11 w-11 items-center justify-center rounded-full bg-[var(--surface)] text-xl leading-none text-[var(--dim)] shadow"
-        >
-          {"\u2715\uFE0E"}
-        </button>
+        {/* Header row reserves card margin for the ✕ so it never
+            sits on top of the ad. */}
+        <div className="flex h-11 shrink-0 items-center justify-end">
+          <button
+            type="button"
+            aria-label="広告をとじる"
+            onClick={onClose}
+            className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--surface-2)] text-xl leading-none text-[var(--dim)]"
+          >
+            {"\u2715\uFE0E"}
+          </button>
+        </div>
         {ad}
         <button
           type="button"
           onClick={onClose}
-          className="mt-2 min-h-11 w-full rounded-full bg-[var(--surface-2)] px-4 text-sm font-medium text-[var(--dim)]"
+          className="mt-2 min-h-11 w-full shrink-0 rounded-full bg-[var(--surface-2)] px-4 text-sm font-medium text-[var(--dim)]"
         >
           とじる
         </button>
