@@ -37,7 +37,13 @@ const FIELDS = actionFields<typeof Actions>();
 // the open attribute (not showModal, which would make the whole
 // page inert): the backdrop stops above the bottom tab bar, so
 // the tabs stay tappable while the ad is up.
-function AdSlot({ closable = false, onClose }: { closable?: boolean; onClose?: () => void }) {
+function AdSlot({
+  closable = false,
+  onClose,
+}: {
+  closable?: boolean;
+  onClose?: () => void;
+}) {
   if (!scoreAdHtml) return null;
   // Ref callback (no effect): innerHTML alone never executes
   // <script>, so re-create script elements to run the ad loader.
@@ -62,7 +68,11 @@ function AdSlot({ closable = false, onClose }: { closable?: boolean; onClose?: (
   );
   if (!closable) {
     return (
-      <div aria-label="広告" className="mt-3 flex min-h-0 w-full flex-1" style={{ width: "min(100%, 728px)" }}>
+      <div
+        aria-label="広告"
+        className="mt-3 flex min-h-0 w-full flex-1"
+        style={{ width: "min(100%, 728px)" }}
+      >
         {ad}
       </div>
     );
@@ -1329,24 +1339,24 @@ export function App() {
                 />
               ) : (
                 <div className="flex h-[clamp(220px,42dvh,340px)] w-full shrink-0 justify-center">
-                <GrandStaff
-                  staffGapSteps={0}
-                  live={barLive}
-                  active={phase === "listening"}
-                  compact={phase === "feedback"}
-                  quantized={quantized}
-                  caption={staffCaption}
-                  noteLabel={phase === "listening" ? (live?.noteLabel ?? null) : null}
-                  placeholder={
-                    phase === "listening"
-                      ? mode === "voice"
-                        ? "声を出すと、音の高さが流れていくよ"
-                        : "弾き始めると、音の高さが流れていくよ"
-                      : null
-                  }
-                >
-                  {barOverlay}
-                </GrandStaff>
+                  <GrandStaff
+                    staffGapSteps={0}
+                    live={barLive}
+                    active={phase === "listening"}
+                    compact={phase === "feedback"}
+                    quantized={quantized}
+                    caption={staffCaption}
+                    noteLabel={phase === "listening" ? (live?.noteLabel ?? null) : null}
+                    placeholder={
+                      phase === "listening"
+                        ? mode === "voice"
+                          ? "声を出すと、音の高さが流れていくよ"
+                          : "弾き始めると、音の高さが流れていくよ"
+                        : null
+                    }
+                  >
+                    {barOverlay}
+                  </GrandStaff>
                 </div>
               )}
 
