@@ -138,6 +138,9 @@ writeFileSync(
 // GitHub Pages serves this for unknown paths under the project site;
 // the app is a single page, so the same document is the fallback.
 copyFileSync(join(outdir, "index.html"), join(outdir, "404.html"));
+for (const name of ["icon.png", "ogp.png"]) {
+  copyFileSync(join(root, "assets", name), join(outdir, name));
+}
 
 // Keep Pages from running the output through Jekyll.
 writeFileSync(join(outdir, ".nojekyll"), "");

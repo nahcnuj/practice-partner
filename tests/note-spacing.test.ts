@@ -195,7 +195,7 @@ describe("note spacing ratio", () => {
     // the barlines, and the half notes ending bars 2 and 8 sat
     // close enough to the barline to read short. A played bar
     // now takes at least 0.6 units a beat, and a half-or-longer
-    // value ending a bar keeps 72% of its ratio width between
+    // value ending a bar keeps its full ratio width between
     // its head and the barline (0.46 units before the next
     // bar's first beat).
     const sparse: QuantizedOverlay = {
@@ -210,7 +210,7 @@ describe("note spacing ratio", () => {
     expect(layout.unitsAt(4) - 0.46).toBeGreaterThanOrEqual(2.4 - 0.46 - 1e-6);
     // The half rest's head keeps its room before the barline.
     const restToBarline = layout.unitsAt(4) - 0.46 - layout.unitsAt(2);
-    expect(restToBarline).toBeGreaterThanOrEqual(idealSpacingUnits(2) * 0.72 - 1e-6);
+    expect(restToBarline).toBeGreaterThanOrEqual(idealSpacingUnits(2) - 1e-6);
 
     // Quarter, quarter, half: the half ending the bar gets the
     // same room even though the bar is wider than the minimum.
@@ -220,11 +220,12 @@ describe("note spacing ratio", () => {
     );
     const endingLayout = scoreLayout(ending, accidentalNeeds(ending));
     const halfToBarline = endingLayout.unitsAt(4) - 0.46 - endingLayout.unitsAt(2);
-    expect(halfToBarline).toBeGreaterThanOrEqual(idealSpacingUnits(2) * 0.72 - 1e-6);
+    expect(halfToBarline).toBeGreaterThanOrEqual(idealSpacingUnits(2) - 1e-6);
     // And it is still nowhere near proportional: the half's
-    // whole span stays under two quarter spacings.
+    // whole span stays under two quarter spacings plus the
+    // barline inset.
     expect(endingLayout.unitsAt(4) - endingLayout.unitsAt(2)).toBeLessThan(
-      QUARTER_SPACING_UNITS * 2,
+      QUARTER_SPACING_UNITS * 2 + 0.46,
     );
 
     // A rest-only bar (the demo's bars 4-5) keeps nearly the
@@ -240,5 +241,26 @@ describe("note spacing ratio", () => {
     };
     const restLayout = scoreLayout(restOnly, accidentalNeeds(restOnly));
     expect(restLayout.unitsAt(4)).toBeGreaterThanOrEqual(0.56 * 4 - 1e-6);
+  });
+
+  test("bass half note from beat 3 keeps its full width before the barline", () => {
+    // OGP one-bar case (user review, 2026-12-15): treble
+    // quarters E4 G4 C5 G4 over bass half notes C3 G2. The
+    // bass half from beat 3 must keep its full engraving-ratio
+    // width to the barline, and the treble quarters must not
+    // be kerned together to pay for it.
+    const ogp = overlay([
+      note(64, 0, 1),
+      note(67, 1, 1),
+      note(72, 2, 1),
+      note(67, 3, 1),
+      note(48, 0, 2),
+      note(43, 2, 2),
+    ]);
+    const layout = scoreLayout(ogp, accidentalNeeds(ogp));
+    const bassHalfToBarline = layout.totalUnits - 0.46 - layout.unitsAt(2);
+    expect(bassHalfToBarline).toBeGreaterThanOrEqual(idealSpacingUnits(2) - 1e-6);
+    expect(spacingOf(ogp, 2, 3)).toBeGreaterThanOrEqual(QUARTER_SPACING_UNITS - 0.05);
+    expect(spacingOf(ogp, 0, 1)).toBeGreaterThanOrEqual(QUARTER_SPACING_UNITS - 0.05);
   });
 });
