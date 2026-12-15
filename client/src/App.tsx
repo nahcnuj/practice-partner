@@ -1319,6 +1319,7 @@ export function App() {
                   line-clamp-2 painted a half-visible third line on a
                   real phone. The slot is fixed; inside it the previous
                   next step gets up to three full lines. */}
+              {!(isStaticBuild && phase !== "feedback" && !bubble) && (
               <section
                 aria-live="polite"
                 className="flex h-[clamp(104px,15dvh,128px)] w-full max-w-md shrink-0 flex-col items-center justify-center overflow-hidden px-2 text-center"
@@ -1330,6 +1331,7 @@ export function App() {
                   {voiceSubline}
                 </p>
               </section>
+              )}
 
               {phase === "feedback" && result && result.features.retakes.length > 0 ? (
                 <ScoreSegments
