@@ -1,0 +1,56 @@
+name: pages
+
+# Publishes the static (no-Muse) build to GitHub Pages.
+#
+# This workflow is meant to run in the nahcnuj fork, whose main is
+# the static-publication branch: merging there publishes to
+# www.nahcnuj.work/practice-partner/ (the fork is a project site
+# under nahcnuj's user site, so no custom-domain setting is needed
+# in the fork). The repository guard keeps it from deploying from
+# mahcmuj/practice-partner, where main is the Space source; if the
+# publishing repository ever changes, update the guard and enable
+# Pages there (Settings -> Pages -> Source: GitHub Actions).
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.repository == 'nahcnuj/practice-partner'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "latest"
+      - name: Install dependencies
+        run: bun ci
+      - name: Run tests
+        run: bun test tests/static-core.test.ts
+      - name: Build static site
+        run: bun run build:static
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: static/dist
+
+  deploy:
+    if: github.repository == 'nahcnuj/practice-partner'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

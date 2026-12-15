@@ -11,6 +11,11 @@ import { createActionClient } from "@hatch/space-sdk/client";
 
 export const api = createActionClient<typeof Actions>();
 
+// True only in the static (GitHub Pages) build, where the bundler
+// aliases this module to client/src/static-api.ts. App.tsx uses it
+// to hide the Muse-only surfaces (chat handoff, auto-update).
+export const isStaticBuild = false;
+
 // Re-exported for convenience so client code can do
 //
 //     import { api, type ApiResponse } from "./api";

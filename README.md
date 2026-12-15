@@ -277,6 +277,75 @@ Space は自分のソースを書き換えられないので、更新は
 Space を削除すると練習記録・録音も含めて元に戻せない。削除は
 利用者が明示的に頼んだときだけ行い、事前にその旨を伝える。
 
+## 静的版（GitHub Pages、Museなしで動く版）
+
+Space 版と同じクライアントを、サーバーなしでブラウザだけで
+動かす版。nahcnuj アカウントの fork の `main` をこの静的版にし、
+GitHub Pages のプロジェクトサイトとして
+`www.nahcnuj.work/practice-partner/` で公開する想定
+（開発の主は mahcmuj 側。静的版の変更は mahcmuj の
+`static-pages` ブランチで進め、fork へ PR する）。
+
+
+Space 版との違い:
+
+- 練習記録と教えてもらった拍子は、このブラウザの
+  localStorage に保存される。サーバーへは何も送られない。
+  ブラウザのデータを消すと記録も消える。別の端末・ブラウザ
+  とは共有されない。
+- 録音は常に録音される（オン/オフの切り替えは
+  ない。録音中は画面に表示され、記録タブで再生・
+  ダウンロード・削除できる）。保存先は IndexedDB。容量はブラウザの
+  割り当て次第で、上限に達すると保存に失敗し、その旨が
+  画面に出る（録音なしで練習自体は続けられる）。
+- 声かけはモデル生成ではなく、Space 版のフォールバックと
+  同じ規則ベースの読み（曲名→練習の形→前回との比較→
+  次の一手）。小節数や弾き直しの読みは Space 版と同じ
+  コードを使う。
+- 「チャットで話す」と自動アップデートは Muse 前提の
+  機能なので静的版では表示されない。更新はページの
+  再読み込みで済む。
+- 解析は端末側、マイク音声が外部へ出ることはない
+  （録音もブラウザ内だけ）。楽譜フォント
+  （Noto Music）だけ Google Fonts から読む。読めない環境
+  では内蔵グリフで描画される。
+
+ビルドと確認:
+
+```sh
+bun ci
+bun run build:static   # static/dist/ に相対パスだけで生成
+bun test tests/        # 静的版コアのテストを含む
+```
+
+`static/dist/` を任意の静的ホスティングに置けば動く。
+アセットはすべて相対パスなので、ドメイン直下でも
+`/practice-partner/` のようなサブパス配下でもそのまま動く。
+
+GitHub Pages への公開手順（fork 側で一度だけ）:
+
+1. nahcnuj アカウントでこのリポジトリを fork する。
+2. fork の Settings → Pages → Build and deployment の
+   Source を「GitHub Actions」にする。カスタムドメインは
+   ユーザーサイト（nahcnuj.github.io）側の
+   `www.nahcnuj.work` を引き継ぐので、fork 側では設定しない。
+3. 静的版の PR を fork の `main` にマージする。
+   `.github/workflows/pages.yml` がビルドして Pages へ
+   デプロイする（ワークフローは
+   `nahcnuj/practice-partner` でのみ動くようガードしてある。
+   公開リポジトリを変える場合はガードも書き換える）。
+4. 以後の更新は、mahcmuj 側 `static-pages` ブランチの
+   変更を fork へ PR → マージで公開される。fork の
+   「Sync fork」で mahcmuj の `main`（Space 版）を取り込むと
+   静的版が上書きされるので、同期はしないこと。
+
+広告（AdSense）について: 現時点では広告コードは入れて
+いない。置く場合は `static/index.html` のコメント位置
+（アプリの固定レイアウトの外）にローダーと広告ユニットを
+入れる想定。練習画面はスクロールなしの固定レイアウト
+なので、広告は結果・記録画面側か画面下の別枠に置き、
+練習中の表示を押し下げないこと。
+
 ## Dependencies and CI
 
 The app imports `@hatch/space-sdk`, which is only available inside
@@ -288,6 +357,10 @@ running `bun test tests/`. The tests import only
 `client/src/audio.ts` and `client/src/notation.ts`, neither of
 which depends on React or the SDK. Building or typechecking the
 full app requires the Muse environment, where the SDK is present.
+The static build (`bun run build:static`) is the exception: it
+aliases the SDK pieces to the shims in `static/` and the API layer
+to `client/src/static-api.ts`, so it builds anywhere `bun ci`
+works, with no new dependencies.
 
 ## License
 
