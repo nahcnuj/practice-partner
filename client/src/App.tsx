@@ -55,11 +55,14 @@ function AdSlot({ closable = false, onClose }: { closable?: boolean; onClose?: (
     }
   };
   const ad = (
-    <div ref={mountAd} className="w-full overflow-hidden [&_ins]:block [&_ins]:w-full" />
+    <div
+      ref={mountAd}
+      className="min-h-[90px] w-full min-w-[300px] overflow-hidden [&_ins]:!block [&_ins]:!w-full"
+    />
   );
   if (!closable) {
     return (
-      <div aria-label="広告" className="mt-3 w-full max-w-md">
+      <div aria-label="広告" className="mt-3 w-full" style={{ width: "min(100%, 728px)" }}>
         {ad}
       </div>
     );
