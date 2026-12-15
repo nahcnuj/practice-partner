@@ -286,6 +286,11 @@ GitHub Pages のプロジェクトサイトとして
 （開発の主は mahcmuj 側。静的版の変更は mahcmuj の
 `static-pages` ブランチで進め、fork へ PR する）。
 
+リリースには静的版の成果物 `practice-partner-static-<version>.zip`
+も載る（`release-static` ワークフローが `static-pages` を
+ビルドして添付する）。解凍してそのまま静的ホスティングに
+置けば、fork や Pages の設定なしでも使える。
+
 Space 版との違い:
 
 - 練習記録と教えてもらった拍子は、このブラウザの
