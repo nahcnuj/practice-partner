@@ -57,7 +57,7 @@ function AdSlot({ closable = false, onClose }: { closable?: boolean; onClose?: (
   const ad = (
     <div
       ref={mountAd}
-      className="min-h-[90px] w-full min-w-[300px] overflow-hidden [&_ins]:!block [&_ins]:!w-full"
+      className="max-h-[250px] min-h-[90px] w-full min-w-[300px] overflow-hidden [&_ins]:!block [&_ins]:!max-h-[250px] [&_ins]:!w-full"
     />
   );
   if (!closable) {
