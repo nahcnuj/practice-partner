@@ -63,7 +63,7 @@ function AdSlot({
   const ad = (
     <div
       ref={mountAd}
-      className="max-h-[250px] min-h-[90px] w-full min-w-[300px] flex-1 [&_ins]:!block [&_ins]:!max-h-[250px] [&_ins]:!w-full"
+      className="max-h-[250px] min-h-0 w-full flex-1 [&_ins]:!block [&_ins]:!h-full [&_ins]:!max-h-[250px] [&_ins]:!w-full"
     />
   );
   if (!closable) {
@@ -1311,7 +1311,7 @@ export function App() {
               className={
                 phase === "feedback"
                   ? "flex flex-col items-center pb-4 pt-2"
-                  : "flex h-full min-h-0 flex-col items-center pt-2"
+                  : "flex h-full min-h-0 flex-col items-center overflow-hidden pt-2"
               }
             >
               {/* Companion's voice: fixed slot, text swaps in place. */}
