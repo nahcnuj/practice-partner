@@ -1538,7 +1538,7 @@ export function App() {
                 <>
                   {/* The one tap. Same size in every phase; the rings are
                       still — nothing pulses or scales while playing. */}
-                  <section className="mt-2 flex shrink-0 flex-col items-center">
+                  <section className="relative z-10 mt-2 flex shrink-0 flex-col items-center">
                     <div
                       className="relative flex items-center justify-center"
                       style={{ width: "min(88vw, 420px)" }}
@@ -1593,7 +1593,7 @@ export function App() {
                   </section>
 
                   {phase === "idle" || phase === "micError" ? (
-                    <div className="flex min-h-0 w-full flex-1 justify-center px-2">
+                    <div className="mt-3 flex min-h-0 w-full flex-1 justify-center overflow-hidden px-2">
                       <AdSlot />
                     </div>
                   ) : null}
