@@ -15,6 +15,18 @@ const queryClient = new QueryClient({
   },
 });
 
+// PWA: register the service worker that precaches the app shell
+// for offline use. Resolved from this bundle's URL
+// (assets/main-<hash>.js) so it works under a sub-path such as
+// /practice-partner/ without knowing the base path. Registration
+// failure (unsupported browser, file://, …) must never block the
+// app itself.
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker
+    .register(new URL("../sw.js", import.meta.url))
+    .catch((error) => console.warn("service worker registration failed", error));
+}
+
 const rootEl = document.querySelector<HTMLElement>("[data-static-root]");
 if (!rootEl) {
   throw new Error("missing static root element");

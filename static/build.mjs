@@ -18,6 +18,7 @@
 //   sources for utility candidates the way the SDK build does.
 
 import { compile } from "tailwindcss";
+import { createHash } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
@@ -138,9 +139,43 @@ writeFileSync(
 // GitHub Pages serves this for unknown paths under the project site;
 // the app is a single page, so the same document is the fallback.
 copyFileSync(join(outdir, "index.html"), join(outdir, "404.html"));
-for (const name of ["icon.png", "ogp.png"]) {
+for (const name of ["icon.png", "icon-192.png", "ogp.png"]) {
   copyFileSync(join(root, "assets", name), join(outdir, name));
 }
+
+// PWA: manifest as-is (all paths relative, so the sub-path scope
+// works), and the service worker stamped with a cache version
+// hashed from the built shell plus the precache list. Any shell
+// change therefore produces a new sw.js and a new cache name;
+// the worker deletes the old cache on activate.
+copyFileSync(
+  join(root, "static", "manifest.webmanifest"),
+  join(outdir, "manifest.webmanifest"),
+);
+const precacheUrls = [
+  "./",
+  "./index.html",
+  `./assets/${jsName}`,
+  "./assets/main.css",
+  "./manifest.webmanifest",
+  "./icon.png",
+  "./icon-192.png",
+];
+const cacheVersion = createHash("sha256")
+  .update(readFileSync(join(outdir, "assets", jsName)))
+  .update(css)
+  .update(readFileSync(join(outdir, "index.html")))
+  .update(readFileSync(join(outdir, "manifest.webmanifest")))
+  .update(readFileSync(join(outdir, "icon.png")))
+  .update(readFileSync(join(outdir, "icon-192.png")))
+  .digest("hex")
+  .slice(0, 16);
+writeFileSync(
+  join(outdir, "sw.js"),
+  readFileSync(join(root, "static", "sw.js"), "utf8")
+    .replaceAll("__CACHE_VERSION__", cacheVersion)
+    .replaceAll("__PRECACHE_URLS__", JSON.stringify(precacheUrls)),
+);
 
 // Keep Pages from running the output through Jekyll.
 writeFileSync(join(outdir, ".nojekyll"), "");
