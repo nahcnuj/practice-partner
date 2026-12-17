@@ -146,6 +146,62 @@ const TOP_LANE_BOTTOM_Y = 28;
 export const TEMPO_LANE_EXTRA_PX = 14;
 export const TEMPO_MARK_Y = 17;
 
+// Bar numbers sit on a fixed baseline in the top lane, but
+// the treble top line's distance below that lane is NOT
+// fixed: it is (stepHigh - 38) steps at the card's stepPx,
+// and stepPx shrinks with the card height. On the tall
+// result card (with its tempo lane shifting staff and
+// numbers down together) the line landed below the digits,
+// but on the short 144px phrase systems — same component,
+// no tempo lane, padTop only 6 — stepPx is so small that
+// the top line rose into the digits (user phone screenshot,
+// 2026-12-17: フレーズで小節番号が五線に被っている).
+// So the compact top padding is solved, not fixed: enough
+// padTop that the top line ends at least
+// BAR_NUMBER_CLEARANCE_PX below the digits' baseline,
+// whatever the card height, cropped span, or tempo lane.
+export const BAR_NUMBER_CLEARANCE_PX = 5;
+export function barNumberBaselineY(hasTempoLane: boolean): number {
+  return TOP_LANE_BOTTOM_Y - 5 + (hasTempoLane ? TEMPO_LANE_EXTRA_PX : 0);
+}
+export function compactScorePadTop(args: {
+  height: number;
+  padBottom: number;
+  stepLow: number;
+  stepHigh: number;
+  gapSteps: number;
+  hasTempoLane: boolean;
+  showBarNumbers: boolean;
+}): number {
+  const base = args.hasTempoLane ? 6 + TEMPO_LANE_EXTRA_PX : 6;
+  if (!args.showBarNumbers || args.height <= 0) return base;
+  // Treble top line is step 38; its y is
+  // padTop + (stepHigh - 38) * stepPx, with
+  // stepPx = (height - padTop - padBottom) / span.
+  const k = Math.max(0, args.stepHigh - 38);
+  const span = args.stepHigh - args.stepLow + Math.max(0, args.gapSteps);
+  if (span <= k) return base;
+  const target =
+    barNumberBaselineY(args.hasTempoLane) + BAR_NUMBER_CLEARANCE_PX;
+  const required =
+    (target - (k * (args.height - args.padBottom)) / span) / (1 - k / span);
+  return Math.max(base, Math.ceil(required));
+}
+// The treble top line's y under the same figures, exported
+// so tests can pin the clearance the padding guarantees.
+export function trebleTopLineY(args: {
+  height: number;
+  padTop: number;
+  padBottom: number;
+  stepLow: number;
+  stepHigh: number;
+  gapSteps: number;
+}): number {
+  const span = args.stepHigh - args.stepLow + Math.max(0, args.gapSteps);
+  const stepPx = (args.height - args.padTop - args.padBottom) / span;
+  return args.padTop + Math.max(0, args.stepHigh - 38) * stepPx;
+}
+
 // Whole/half block rests (pianist review, 2026-12-13,
 // mandatory fixes): the standard engraved block, plainly
 // wider than tall, neither a thin dash nor a slab. The
@@ -2520,7 +2576,6 @@ export function GrandStaff({
     // bottom gets extra room for the onset ticks below the plot.
     const hasTempoLane =
       compact && quantized != null && quantized.showTempoMark !== false && !fitToWidth;
-    const padTop = compact ? (hasTempoLane ? 6 + TEMPO_LANE_EXTRA_PX : 6) : 12;
     // Extra bottom padding on the feedback score, on top of
     // stepRange's footroom, so a low left-hand head, its
     // accidental and its trace band all end well inside the
@@ -2528,6 +2583,22 @@ export function GrandStaff({
     // 2026-12-13).
     const padBottom = compact ? (fitToWidth ? 12 : 28) : 20;
     const gapSteps = Math.max(0, staffGapSteps);
+    // Solved top padding (see compactScorePadTop): on a
+    // short phrase system the fixed 6px left the treble top
+    // line inside the bar-number digits; the result card's
+    // tempo lane had masked the same arithmetic by shifting
+    // staff and numbers down together on a taller card.
+    const padTop = compact
+      ? compactScorePadTop({
+          height,
+          padBottom,
+          stepLow: stepRange ? stepRange.low : STEP_LOW,
+          stepHigh: stepRange ? stepRange.high : STEP_HIGH,
+          gapSteps,
+          hasTempoLane,
+          showBarNumbers: quantized?.beatsPerBar != null,
+        })
+      : 12;
     // Feedback crops the vertical span to the take's actual range
     // (plus room for bar numbers above and clefs below): the full
     // octave-beyond-the-staff span left half the card empty under
@@ -4728,8 +4799,7 @@ export function GrandStaff({
       // Shared alphabetic baseline: every digit's foot on the
       // same line, not centered per-glyph.
       g.textBaseline = "alphabetic";
-      const numberY =
-        TOP_LANE_BOTTOM_Y - 5 + (hasTempoLane ? TEMPO_LANE_EXTRA_PX : 0);
+      const numberY = barNumberBaselineY(hasTempoLane);
       for (const pill of barNumberPills) {
         const { x, label, fontPx } = pill;
         g.font = `italic 700 ${fontPx}px Georgia, "Times New Roman", serif`;

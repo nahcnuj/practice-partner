@@ -11,7 +11,7 @@
 // start — the update. tests/update.test.ts pins the two files to
 // the same version so they cannot drift apart silently.
 
-export const APP_VERSION = "1.5.5";
+export const APP_VERSION = "1.5.6";
 
 export const UPDATE_MANIFEST_URL =
   "https://raw.githubusercontent.com/mahcmuj/practice-partner/main/version.json";
