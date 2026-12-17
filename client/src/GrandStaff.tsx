@@ -2077,6 +2077,20 @@ export function fitToWidthScale(scoreW: number, viewportW: number): number {
 // of one continuous pitch axis. The practice flow keeps 0.
 export const SCORE_STAFF_GAP_STEPS = 5;
 
+// Imagined-phrase systems (one bar per 段): deliberately
+// smaller than the result score. At 208px per system a
+// two-bar phrase towered over the feedback card with huge
+// noteheads (user phone screenshot, 2026-12-17: 段組みには
+// できたが小さくなっていない). 144px per system (pianist
+// review: ~136px is the readable floor, practice-while-
+// playing must not be smaller than the presentation) keeps a
+// two-bar phrase near the old single-staff height while the
+// staff space stays readable; scoreScale < 1 likewise keeps
+// dense bars from forcing a deeper fitToWidth shrink.
+export const PHRASE_SYSTEM_HEIGHT_PX = 144;
+export const PHRASE_PRACTICE_SYSTEM_HEIGHT_PX = 144;
+export const PHRASE_SCORE_SCALE = 0.85;
+
 export function GrandStaff({
   staffGapSteps = 0,
   live,
@@ -2107,8 +2121,9 @@ export function GrandStaff({
   // must be readable at a glance, final barline and all).
   fitToWidth?: boolean;
   // Multiplier on the horizontal engraving scale. The phrase
-  // systems (one bar per 段) use >1 so a single bar reads at
-  // full size instead of leaving the row half empty; the
+  // systems (one bar per 段) use PHRASE_SCORE_SCALE (<1) so
+  // the wrapped phrase stays compact; justification still
+  // spreads a sparse bar to the card's right edge. The
   // result score uses 1 (its shrink lives in scorePxPerUnit).
   scoreScale?: number;
   // Fixed compact-card height. Phrase systems are shorter
