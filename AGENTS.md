@@ -73,7 +73,11 @@ before the change ships. This is a standing user instruction
 
 Issue auto-drive is enabled via `.github/workflows/auto-drive.yml`
 (conahcnuj/conahcnuj reusable `issue-driver.yml`, environment `conahcnuj`).
-Auto-merge is intentionally NOT enabled: merging remains the user's decision.
+Owner-approved auto-merge is enabled via `.github/workflows/auto-merge.yml`
+(conahcnuj reusable `owner-approved-auto-merge.yml`, pinned to
+v2026.12.17.1, squash): a PR approved by the repository owner
+(@mahcmuj) merges automatically once CI is green. Without owner
+approval, merging remains the user's decision.
 
 Rules the driver must follow in this repository:
 
