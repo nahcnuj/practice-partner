@@ -2424,11 +2424,13 @@ function MeterCorrectionPanel({
 
 /**
  * Imagined phrase notation for the next step, wrapped into
- * systems (段組み, user 2026-12-17): one complete bar per 段
- * at readable size, clefs repeated on every system, time
- * signature on the first only, bar numbers kept from the
- * whole performance. The result score above stays one
- * horizontally scrolling staff; only the phrase wraps.
+ * systems (段組み, user 2026-12-17) only as density demands:
+ * an ordinary two-bar phrase is one system, a dense phrase
+ * wraps onto further 段 at readable size. Clefs repeat on
+ * every system, the time signature stays on the first only,
+ * and bar numbers keep the whole performance's counting.
+ * The result score above stays one horizontally scrolling
+ * staff; only the phrase wraps.
  */
 function PhraseSystems({
   quantized,
