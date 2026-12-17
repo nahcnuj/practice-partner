@@ -23,6 +23,9 @@ type MeterHint,
 } from "./audio";
 import {
   GrandStaff,
+  PHRASE_PRACTICE_SYSTEM_HEIGHT_PX,
+  PHRASE_SCORE_SCALE,
+  PHRASE_SYSTEM_HEIGHT_PX,
   SCORE_STAFF_GAP_STEPS,
   type ScoreCaption,
 } from "./GrandStaff";
@@ -1376,7 +1379,7 @@ export function App() {
                 <div className="relative flex w-full max-w-[720px] shrink justify-center">
                   <PhraseSystems
                     quantized={targetQuantized}
-                    heightPx={192}
+                    heightPx={PHRASE_PRACTICE_SYSTEM_HEIGHT_PX}
                     caption={{
                       summary: `${targetPhrase.label}（想像したフレーズ。ゆっくりでいいよ）${targetPhrase.imaginedNotes > 0 ? "。下の譜表の頭の音は想像で足した目安だよ" : ""}`,
                     }}
@@ -2457,7 +2460,7 @@ function PhraseSystems({
           active={false}
           compact
           fitToWidth
-          scoreScale={1.22}
+          scoreScale={PHRASE_SCORE_SCALE}
           compactHeightPx={heightPx}
           quantized={system}
           caption={i === systems.length - 1 ? caption : null}
@@ -2479,7 +2482,7 @@ function PhraseStaff({ phrase }: { phrase: PhraseSuggestion }) {
   return (
     <PhraseSystems
       quantized={quantized}
-      heightPx={208}
+      heightPx={PHRASE_SYSTEM_HEIGHT_PX}
       caption={{
         summary: `${phrase.label}。弾きたかった形を想像して書いた目安だよ。${phrase.imaginedNotes > 0 ? "下の譜表の頭の音は想像で足した目安だよ。" : ""}`,
       }}

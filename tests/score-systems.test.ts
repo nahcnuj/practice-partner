@@ -13,6 +13,11 @@ import {
   sliceQuantizedSystem,
 } from "../client/src/notation";
 import { barNumberAtBeat } from "../server/src/measures";
+import {
+  PHRASE_PRACTICE_SYSTEM_HEIGHT_PX,
+  PHRASE_SCORE_SCALE,
+  PHRASE_SYSTEM_HEIGHT_PX,
+} from "../client/src/GrandStaff";
 import type { FeatureSummary } from "../client/src/audio";
 
 // Twelve quarter notes at BPM 60 in 2/2 (four quarter units per
@@ -160,5 +165,28 @@ describe("phrase system ranges", () => {
       { startBeat: 0, endBeat: 6 },
       { startBeat: 6, endBeat: 10 },
     ]);
+  });
+});
+
+describe("phrase system size", () => {
+  // User phone screenshot, 2026-12-17: at 208px per system
+  // the wrapped phrase had huge noteheads and towered over
+  // the card (段組みにはできたが小さくなっていない). Pin
+  // the compact size so it cannot creep back up.
+  test("a two-bar phrase stays near the old single-staff height", () => {
+    expect(PHRASE_SYSTEM_HEIGHT_PX).toBeLessThanOrEqual(150);
+    expect(PHRASE_SYSTEM_HEIGHT_PX * 2).toBeLessThanOrEqual(300);
+    // Playing while reading must not be smaller than the
+    // presentation (pianist review, 2026-12-17).
+    expect(PHRASE_PRACTICE_SYSTEM_HEIGHT_PX).toBeGreaterThanOrEqual(
+      PHRASE_SYSTEM_HEIGHT_PX,
+    );
+    // Still readable: not shrunk into illegibility either.
+    expect(PHRASE_SYSTEM_HEIGHT_PX).toBeGreaterThanOrEqual(120);
+  });
+
+  test("phrase spacing scale shrinks, never enlarges", () => {
+    expect(PHRASE_SCORE_SCALE).toBeLessThan(1);
+    expect(PHRASE_SCORE_SCALE).toBeGreaterThan(0.6);
   });
 });
