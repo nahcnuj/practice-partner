@@ -21,8 +21,22 @@ type ListenEvent,
 type LiveState,
 type MeterHint,
 } from "./audio";
-import { GrandStaff, type ScoreCaption } from "./GrandStaff";
-import { quantizeNotes, splitScoreSegments } from "./notation";
+import {
+  GrandStaff,
+  PHRASE_PRACTICE_SYSTEM_HEIGHT_PX,
+  PHRASE_SCORE_SCALE,
+  PHRASE_SYSTEM_HEIGHT_PX,
+  SCORE_STAFF_GAP_STEPS,
+  type ScoreCaption,
+} from "./GrandStaff";
+import {
+  phraseSystemRanges,
+  quantizeNotes,
+  sliceQuantizedSystem,
+  splitScoreSegments,
+  type QuantizedOverlay,
+} from "./notation";
+import { suggestPhrase, type PhraseSuggestion } from "./phrase";
 import { analyzeRecordingUrl, type ReplayResult } from "./replay";
 import { summarizeMeasures } from "../../server/src/measures";
 
@@ -352,6 +366,10 @@ export function App() {
     source: "mic" | "demo";
   } | null>(null);
   const [segments, setSegments] = useState<SegmentWords[]>([]);
+  // Imagined phrase chosen as the next step: its notation stays
+  // on the practice screen while listening, so the phrase itself
+  // is what is being practiced, not just words about it.
+  const [targetPhrase, setTargetPhrase] = useState<PhraseSuggestion | null>(null);
   // Recording always runs with a mic session (no on/off
   // toggle); the on-screen indicator shows it throughout, and
   // the saved file can be played, downloaded, or deleted in
@@ -713,7 +731,8 @@ export function App() {
   }, [cleanupAudio, stopRecorder, uploadRecording]);
 
   const startListening = useCallback(
-    async (source: "mic" | "demo") => {
+    async (source: "mic" | "demo", keepTargetPhrase = false) => {
+      if (!keepTargetPhrase) setTargetPhrase(null);
       setNotice(null);
       setMicError(null);
       setResult(null);
@@ -895,6 +914,7 @@ export function App() {
   );
 
   const cancelListening = useCallback(() => {
+    setTargetPhrase(null);
     engineRef.current?.stop();
     engineRef.current = null;
     runIdRef.current += 1;
@@ -948,6 +968,21 @@ export function App() {
     () => (phase === "feedback" && result ? quantizeNotes(result.features) : null),
     [phase, result],
   );
+  // Next step as a phrase to practice, notation shown: imagined
+  // from what was played (retake / hesitation / mountain /
+  // repeated figure), never claimed as the score itself.
+  const phraseSuggestion = useMemo(
+    () => (phase === "feedback" && result ? suggestPhrase(result.features, mode) : null),
+    [phase, result],
+  );
+  const targetQuantized = useMemo(() => {
+    if (!targetPhrase) return null;
+    const quantized = quantizeNotes(targetPhrase.features, {
+      barNumberOffset: targetPhrase.startBar - 1,
+    });
+    // Partial practice starts slow: no tempo mark to chase.
+    return quantized ? { ...quantized, showTempoMark: false } : null;
+  }, [targetPhrase]);
   // Short summary always visible, reading notes folded behind
   // it (ScoreCaption): on a phone the full explanation ran to
   // seven lines under the score.
@@ -1077,7 +1112,9 @@ export function App() {
     phase === "idle" && lastSession
       ? `前回の次の一手：${lastSession.nextStep}`
       : phase === "listening" || phase === "thinking"
-        ? `${MODE_LABEL[mode]}${memo.trim() ? `・${memo.trim()}` : ""}`
+        ? targetPhrase
+          ? `${targetPhrase.label}を練習中${memo.trim() ? `・${memo.trim()}` : ""}`
+          : `${MODE_LABEL[mode]}${memo.trim() ? `・${memo.trim()}` : ""}`
         : phase === "feedback" && result
           ? result.saved
             ? "記録に残したよ"
@@ -1168,7 +1205,7 @@ export function App() {
         {/* Once listening starts the instrument choices are gone:
             the mode was picked before starting, and chips over the
             flowing pitch bar only distract while playing. */}
-        {latestSegment && (
+        {latestSegment && !targetPhrase && (
           <div
             className="pointer-events-none absolute bottom-3 left-3 right-3 rounded-2xl border border-[var(--border)] px-5 py-3.5 backdrop-blur-[2px]"
             style={panelStyle}
@@ -1189,7 +1226,7 @@ export function App() {
           </div>
         )}
       </>
-    ) : (
+    ) : targetPhrase ? null : (
       /* Before starting, the choice form is the main element and the
          pitch bar is just its backdrop: the panel covers the bar's
          whole area (an inset panel left staff lines and clefs peeking
@@ -1389,10 +1426,45 @@ export function App() {
                   history={barLive?.history ?? []}
                   caption={staffCaption}
                 />
+              ) : targetPhrase && phase !== "feedback" ? (
+                <div className="relative flex w-full max-w-[720px] shrink justify-center">
+                  <PhraseSystems
+                    quantized={targetQuantized}
+                    heightPx={PHRASE_PRACTICE_SYSTEM_HEIGHT_PX}
+                    caption={{
+                      summary: `${targetPhrase.label}（想像したフレーズ。ゆっくりでいいよ）${targetPhrase.imaginedNotes > 0 ? "。下の譜表の頭の音は想像で足した目安だよ" : ""}`,
+                    }}
+                  />
+                  {barOverlay}
+                  {targetPhrase && phase === "idle" && !notice && (
+                    <div className="absolute inset-x-3 bottom-10 flex justify-center">
+                      <div
+                        className="flex w-full max-w-md items-center gap-3 rounded-2xl border border-[var(--border)] px-4 py-2.5 backdrop-blur-[2px]"
+                        style={panelStyle}
+                      >
+                        <p className="min-w-0 flex-1 text-sm leading-snug">
+                          <span className="font-medium">{targetPhrase.label}</span>
+                          <span className="text-[var(--dim)]">
+                            を練習するよ。下のボタンで聴き始めるね。
+                          </span>
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setTargetPhrase(null)}
+                          className="min-h-11 shrink-0 rounded-full bg-[var(--surface-2)] px-4 text-sm text-[var(--dim)]"
+                        >
+                          やめる
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
               ) : (
                 <div className="flex h-[clamp(220px,42dvh,340px)] min-h-0 w-full shrink justify-center">
                   <GrandStaff
-                    staffGapSteps={0}
+                    staffGapSteps={
+                      phase === "feedback" ? SCORE_STAFF_GAP_STEPS : 0
+                    }
                     live={barLive}
                     active={phase === "listening"}
                     compact={phase === "feedback"}
@@ -1453,6 +1525,32 @@ export function App() {
                   <div className="mt-2 rounded-2xl bg-[var(--accent-soft)] px-4 py-2">
                     <p className="text-xs font-medium tracking-wide text-[var(--dim)]">次の一手</p>
                     <p className="font-voice mt-1 leading-relaxed">{result.feedback.nextStep}</p>
+                    {phraseSuggestion && (
+                      <div className="mt-3">
+                        <p className="font-voice text-base font-medium">
+                          {phraseSuggestion.title}
+                        </p>
+                        <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
+                          {phraseSuggestion.prompt}
+                        </p>
+                        <div className="mt-2 flex w-full justify-center">
+                          <PhraseStaff phrase={phraseSuggestion} />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTargetPhrase(phraseSuggestion);
+                            if (result.memo) setMemo(result.memo);
+                            void startListening("mic", true);
+                          }}
+                          className="mt-3 min-h-12 w-full rounded-full bg-[var(--accent)] px-6 font-medium text-[var(--on-accent)]"
+                        >
+                          {result.source === "demo"
+                            ? "このフレーズをマイクで練習する"
+                            : "このフレーズを練習する"}
+                        </button>
+                      </div>
+                    )}
                   </div>
                   <p className="font-voice mt-2 leading-relaxed text-[var(--dim)]">
                     {result.feedback.closing}
@@ -1531,6 +1629,15 @@ export function App() {
                   )}
 
                   <div className="mt-4 flex shrink-0 flex-col gap-2">
+                    {targetPhrase && (
+                      <button
+                        type="button"
+                        onClick={() => void startListening("mic", true)}
+                        className="min-h-12 rounded-full bg-[var(--accent)] px-6 font-medium text-[var(--on-accent)]"
+                      >
+                        もう一度このフレーズを練習する
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => void startListening(result.source)}
@@ -1569,6 +1676,7 @@ export function App() {
                       <button
                         type="button"
                         onClick={() => {
+                          setTargetPhrase(null);
                           setResult(null);
                           setPhase("idle");
                         }}
@@ -1614,7 +1722,7 @@ export function App() {
                           }
                           disabled={phase === "requesting"}
                           onClick={() =>
-                            phase === "listening" ? finishListening() : void startListening("mic")
+                            phase === "listening" ? finishListening() : void startListening("mic", targetPhrase != null)
                           }
                           className="relative flex min-h-16 w-full items-center justify-center gap-3 rounded-full bg-[var(--accent)] px-6 text-[var(--on-accent)] shadow-md disabled:opacity-70"
                         >
@@ -2366,6 +2474,76 @@ function MeterCorrectionPanel({
 }
 
 /**
+ * Imagined phrase notation for the next step, wrapped into
+ * systems (段組み, user 2026-12-17) only as density demands:
+ * an ordinary two-bar phrase is one system, a dense phrase
+ * wraps onto further 段 at readable size. Clefs repeat on
+ * every system, the time signature stays on the first only,
+ * and bar numbers keep the whole performance's counting.
+ * The result score above stays one horizontally scrolling
+ * staff; only the phrase wraps.
+ */
+function PhraseSystems({
+  quantized,
+  caption,
+  heightPx,
+}: {
+  quantized: QuantizedOverlay | null;
+  caption: ScoreCaption;
+  heightPx: number;
+}) {
+  const systems = useMemo(() => {
+    if (!quantized) return [];
+    const ranges = phraseSystemRanges(quantized);
+    return ranges.map((range, i) =>
+      sliceQuantizedSystem(quantized, range.startBeat, range.endBeat, {
+        isFirst: i === 0,
+        isLast: i === ranges.length - 1,
+      }),
+    );
+  }, [quantized]);
+  if (!quantized || systems.length === 0) return null;
+  return (
+    <div className="flex w-full flex-col">
+      {systems.map((system, i) => (
+        <GrandStaff
+          key={i}
+          staffGapSteps={SCORE_STAFF_GAP_STEPS}
+          live={null}
+          active={false}
+          compact
+          fitToWidth
+          scoreScale={PHRASE_SCORE_SCALE}
+          compactHeightPx={heightPx}
+          quantized={system}
+          caption={i === systems.length - 1 ? caption : null}
+          noteLabel={null}
+          placeholder={null}
+        />
+      ))}
+    </div>
+  );
+}
+
+function PhraseStaff({ phrase }: { phrase: PhraseSuggestion }) {
+  const quantized = useMemo(() => {
+    const written = quantizeNotes(phrase.features, {
+      barNumberOffset: phrase.startBar - 1,
+    });
+    return written ? { ...written, showTempoMark: false } : null;
+  }, [phrase]);
+  return (
+    <PhraseSystems
+      quantized={quantized}
+      heightPx={PHRASE_SYSTEM_HEIGHT_PX}
+      caption={{
+        summary: `${phrase.label}。弾きたかった形を想像して書いた目安だよ。${phrase.imaginedNotes > 0 ? "下の譜表の頭の音は想像で足した目安だよ。" : ""}`,
+      }}
+    />
+  );
+}
+
+/**
  * The written score, one grand staff per take. A retake
  * （弾き直し） starts a new staff under the bar numbers it
  * returned to, with a heading saying where the player went
@@ -2458,7 +2636,7 @@ function SegmentStaff({
   );
   return (
     <GrandStaff
-      staffGapSteps={0}
+      staffGapSteps={SCORE_STAFF_GAP_STEPS}
       live={live}
       active={false}
       compact

@@ -24,8 +24,11 @@
 // brace, barlines, rests, stem limits, ledger lines, the pitch
 // trace — derives from the same step-to-y mapping, so widening
 // the gap stretches the grand staff without breaking any rule.
-// 練習相手 uses 0: the staff is a background image there, and the
-// pitch bar and the coaching words lead.
+// The practice flow uses 0 (the staff is a background image
+// there, aligned with the pitch bar); the written score
+// (result / phrase) uses SCORE_STAFF_GAP_STEPS so it reads
+// like a printed grand staff (user, 2026-12-17: 「音程バーに
+// 合わせて上下を狭めてるけど…楽譜らしくしてもいいかも」).
 //
 // Standing rule (user, 2026-12-13): whenever this score component
 // (or glyphs.ts) changes, a professional-pianist reviewer must look
@@ -134,6 +137,70 @@ const HEAD_HALF_SPACES = 0.55;
 // set at ordinary caption size, like printed bar numbers, not
 // as badges, so the lane needs only that much height.
 const TOP_LANE_BOTTOM_Y = 28;
+// The result score's tempo mark gets its own lane above the
+// bar numbers (user phone screenshot, 2026-12-17: ♩ = 113
+// sat on the treble clef's top). The staff shifts down by
+// the extra lane, so the mark, the bar numbers, and the
+// clef top each keep their own row instead of the mark
+// stepping sideways into the clef to dodge bar number 1.
+export const TEMPO_LANE_EXTRA_PX = 14;
+export const TEMPO_MARK_Y = 17;
+
+// Bar numbers sit on a fixed baseline in the top lane, but
+// the treble top line's distance below that lane is NOT
+// fixed: it is (stepHigh - 38) steps at the card's stepPx,
+// and stepPx shrinks with the card height. On the tall
+// result card (with its tempo lane shifting staff and
+// numbers down together) the line landed below the digits,
+// but on the short 144px phrase systems — same component,
+// no tempo lane, padTop only 6 — stepPx is so small that
+// the top line rose into the digits (user phone screenshot,
+// 2026-12-17: フレーズで小節番号が五線に被っている).
+// So the compact top padding is solved, not fixed: enough
+// padTop that the top line ends at least
+// BAR_NUMBER_CLEARANCE_PX below the digits' baseline,
+// whatever the card height, cropped span, or tempo lane.
+export const BAR_NUMBER_CLEARANCE_PX = 5;
+export function barNumberBaselineY(hasTempoLane: boolean): number {
+  return TOP_LANE_BOTTOM_Y - 5 + (hasTempoLane ? TEMPO_LANE_EXTRA_PX : 0);
+}
+export function compactScorePadTop(args: {
+  height: number;
+  padBottom: number;
+  stepLow: number;
+  stepHigh: number;
+  gapSteps: number;
+  hasTempoLane: boolean;
+  showBarNumbers: boolean;
+}): number {
+  const base = args.hasTempoLane ? 6 + TEMPO_LANE_EXTRA_PX : 6;
+  if (!args.showBarNumbers || args.height <= 0) return base;
+  // Treble top line is step 38; its y is
+  // padTop + (stepHigh - 38) * stepPx, with
+  // stepPx = (height - padTop - padBottom) / span.
+  const k = Math.max(0, args.stepHigh - 38);
+  const span = args.stepHigh - args.stepLow + Math.max(0, args.gapSteps);
+  if (span <= k) return base;
+  const target =
+    barNumberBaselineY(args.hasTempoLane) + BAR_NUMBER_CLEARANCE_PX;
+  const required =
+    (target - (k * (args.height - args.padBottom)) / span) / (1 - k / span);
+  return Math.max(base, Math.ceil(required));
+}
+// The treble top line's y under the same figures, exported
+// so tests can pin the clearance the padding guarantees.
+export function trebleTopLineY(args: {
+  height: number;
+  padTop: number;
+  padBottom: number;
+  stepLow: number;
+  stepHigh: number;
+  gapSteps: number;
+}): number {
+  const span = args.stepHigh - args.stepLow + Math.max(0, args.gapSteps);
+  const stepPx = (args.height - args.padTop - args.padBottom) / span;
+  return args.padTop + Math.max(0, args.stepHigh - 38) * stepPx;
+}
 
 // Whole/half block rests (pianist review, 2026-12-13,
 // mandatory fixes): the standard engraved block, plainly
@@ -531,16 +598,14 @@ export function traceEndBeat(note: {
 // staff follows at the written end, it stops the same way
 // before that note's head (TRACE_NEXT_NOTE_GAP_SPACES from
 // its center), so the tail never overlaps the next note.
-// A value filling its whole bar is
-// centered between its barlines; its band likewise starts
-// at the head's center and runs right in proportion to how
-// much of the value actually sounded, stopping short of
-// the bar's right barline — it must emerge from behind the
-// white head and stay visible, above all when it is the
-// final note of the piece.
+// A whole note is NOT centered in its bar — that is the
+// whole-bar rest's placement (user correction, 2026-12-17:
+// 「全休符と間違えてないかな？」). Its head sits at its
+// ordinary start position like any other note, and its band
+// runs from there to where the sound ended, stopping short
+// of the bar's right barline.
 export function traceSpanBounds(args: {
   headX: number;
-  wholeBarCenterX: number | null;
   barLeftX: number;
   barRightX: number;
   headWidthPx: number;
@@ -559,26 +624,6 @@ export function traceSpanBounds(args: {
   staffSpace: number;
 }): { fromX: number; toX: number } {
   const { staffSpace } = args;
-  if (args.wholeBarCenterX != null) {
-    const headX = args.wholeBarCenterX;
-    // The furthest the band may run: clear air before the
-    // bar's right barline (the final barline in the last
-    // bar), so the terminus is the sound's end, not the line.
-    const limitX = args.barRightX - staffSpace * TRACE_FINAL_GAP_SPACES;
-    const room = Math.max(0, limitX - headX);
-    // In proportion to the sounded fraction of the value,
-    // but always far enough past the white head's right rim
-    // that a visible segment survives the masking below —
-    // the last note's trace must not vanish inside its head.
-    const length = Math.min(
-      room,
-      Math.max(
-        args.headWidthPx * 0.8,
-        room * Math.max(0, Math.min(1, args.rawFraction)),
-      ),
-    );
-    return { fromX: headX, toX: headX + length };
-  }
   let toX = args.valueEndX;
   // A sound ending at its bar's right barline stops with
   // clear air before the line — the band never crosses or
@@ -1023,10 +1068,12 @@ function noteColumnGeometry(
   return { leftSpaces: left, rightSpaces: right, signLeftSpaces: signLeft, signColumns };
 }
 
-// The center of a bar, for a value that fills the whole bar —
-// a whole note in 4/4 or 2/2, a dotted half in 3/4, a half in
-// 2/4, and a whole-bar rest in any meter. Engraving centers
-// such a value between its barlines, at any device width; the
+// The center of a bar, for a whole-bar REST only. A whole
+// note (or any bar-filling note) is not centered — it stands
+// at its ordinary start position (user correction,
+// 2026-12-17: 「全休符と間違えてないかな？」). Engraving
+// centers the whole-bar rest between its barlines, at any
+// device width; the
 // center is therefore figured from the barlines as actually
 // drawn, not from the beat positions: a following bar that
 // opens with an accidental pushes its barline further left
@@ -1034,13 +1081,12 @@ function noteColumnGeometry(
 // before the end of the grid with its thick line to the
 // right of that inset (rightEdgeOffsetPx: the visual center
 // of the thin-plus-thick pair), so both edges have to be the
-// drawn ones or the value sits visibly off-center (user,
-// 2026-12-13: 「全音符センタリングは端末関係ない」). The
+// drawn ones or the rest sits visibly off-center. The
 // opening bar has no drawn left barline past the clefs; its
 // virtual barline a plain inset before the first beat is the
 // same edge every other bar uses. Returns null when the value
 // does not fill its bar from its first beat.
-export function wholeBarCenterX(args: {
+export function wholeBarRestCenterX(args: {
   beatPos: number;
   durBeats: number;
   beatsPerBar: number | null;
@@ -1074,6 +1120,20 @@ export function wholeBarCenterX(args: {
         (args.rightEdgeOffsetPx ?? 0)
       : args.xForBeat(barEnd) - args.barlineInsetFor(barEnd);
   return (left + right) / 2;
+}
+
+// A written note's head x: its ordinary start position on
+// the beat grid, whatever its duration. A whole note filling
+// its bar is NOT centered — centering is the whole-bar
+// rest's placement only (user correction, 2026-12-17:
+// 「全休符と間違えてないかな？」). Centering the whole note
+// also broke the vertical alignment with the other staff's
+// downbeat note, reading as a late entry.
+export function writtenNoteHeadX(
+  beatPos: number,
+  xForBeat: (beatPos: number) => number,
+): number {
+  return xForBeat(beatPos);
 }
 
 // Engraving spacing on ONE beat grid shared by both staves, so
@@ -2064,11 +2124,49 @@ export interface ScoreCaption {
   detail?: string;
 }
 
+// Scale that shrinks a whole score (both axes, so noteheads
+// shrink with the spacing) to fit the viewport width with no
+// sideways scroll. Used for the two-bar imagined-phrase staff:
+// at the standard feedback scale its second bar ran past a
+// phone's width and the final whole note was cut at the edge,
+// reading as off-center (user, 2026-12-17). Never enlarges.
+export function fitToWidthScale(scoreW: number, viewportW: number): number {
+  if (scoreW <= 0 || viewportW <= 0) return 1;
+  return Math.min(1, (viewportW - 4) / scoreW);
+}
+
+// Staff separation for the written score, in diatonic steps:
+// 5 steps = 2.5 staff spaces of extra air around middle C, so
+// the treble/bass staves read as a printed grand staff instead
+// of one continuous pitch axis. The practice flow keeps 0.
+export const SCORE_STAFF_GAP_STEPS = 5;
+
+// Imagined-phrase systems: deliberately smaller than the
+// result score. At 208px per system a two-bar phrase towered
+// over the feedback card with huge noteheads (user phone
+// screenshot, 2026-12-17: 段組みにはできたが小さくなって
+// いない), and one bar per 段 for an ordinary two-bar phrase
+// was its own excess (same day: たった2小節で2段になるのは
+// どうかな…). Now the wrapping is density-adaptive
+// (phraseSystemRanges in notation.ts): an ordinary two-bar
+// phrase is ONE 144px system, and only a dense phrase wraps
+// onto further 段 at the same height. 144px (pianist review:
+// ~136px is the readable floor, practice-while-playing must
+// not be smaller than the presentation) keeps the staff
+// space readable; scoreScale < 1 likewise keeps dense bars
+// from forcing a deeper fitToWidth shrink.
+export const PHRASE_SYSTEM_HEIGHT_PX = 144;
+export const PHRASE_PRACTICE_SYSTEM_HEIGHT_PX = 144;
+export const PHRASE_SCORE_SCALE = 0.85;
+
 export function GrandStaff({
   staffGapSteps = 0,
   live,
   active,
   compact,
+  fitToWidth = false,
+  scoreScale = 1,
+  compactHeightPx,
   quantized,
   caption,
   noteLabel,
@@ -2086,6 +2184,20 @@ export function GrandStaff({
   // On the practice screen the staff stays modest so the
   // coaching words and the pitch bar lead.
   compact: boolean;
+  // Shrink the whole staff to the container width instead of
+  // scrolling sideways (the imagined-phrase staff: two bars
+  // must be readable at a glance, final barline and all).
+  fitToWidth?: boolean;
+  // Multiplier on the horizontal engraving scale. The phrase
+  // systems use PHRASE_SCORE_SCALE (<1) so the phrase stays
+  // compact; justification still spreads a sparse system to
+  // the card's right edge. The result score uses 1 (its
+  // shrink lives in scorePxPerUnit).
+  scoreScale?: number;
+  // Fixed compact-card height. Phrase systems are shorter
+  // than the result card so a wrapped dense phrase still
+  // fits the practice screen.
+  compactHeightPx?: number;
   quantized: QuantizedOverlay | null;
   caption: ScoreCaption | null;
   noteLabel: string | null;
@@ -2135,7 +2247,7 @@ export function GrandStaff({
   // engraving spacing ratio (a half note 1.5× a quarter, see
   // idealSpacingUnits in notation.ts) on the shared beat grid,
   // widened only where a beat's ink needs more room, drawn at
-  // the standard scale where about two and a half
+  // the standard scale where about three and a half
   // quarter-note-only 4/4 bars fit a portrait phone's width
   // past the clefs (see
   // scorePxPerUnit in notation.ts), scrolling sideways as one
@@ -2163,7 +2275,7 @@ export function GrandStaff({
       // cut off (pianist review, 2026-12-13). The 10.8 ceiling
       // keeps that margin even when nothing is low, so the
       // bass staff never sits on the card edge.
-      low: Math.max(STEP_LOW, Math.min(10.8, minStep - 6.0)),
+      low: Math.max(STEP_LOW, Math.min(14.6, minStep - 6.0)),
       // Headroom for the fixed top lane (bar numbers + tempo),
       // kept tight so the numbers sit close above the staff
       // as printed — about a space above the top line at
@@ -2176,7 +2288,7 @@ export function GrandStaff({
       // clef's top may reach into the lane's height, but
       // horizontally they stand clear of the numbers, which
       // sit at each bar's left end.
-      high: Math.max(41.7, maxStep + 3.8),
+      high: Math.max(40.9, maxStep + 3.8),
     };
   }, [compact, quantized]);
   // Horizontal spacing is figured in staff spaces (a notehead
@@ -2186,16 +2298,16 @@ export function GrandStaff({
   // at the width-only scale dense columns merged head-to-head
   // (pianist review, 2026-12-13). One unit stays at least 1.6
   // staff spaces; on a portrait phone that is the standard
-  // scale already, so two and a half quarter-note bars
+  // scale already, so three and a half quarter-note bars
   // still fit there.
   const estimatedStaffSpace =
     compact && quantized && stepRange && viewportH > 0
-      ? (2 * (viewportH - 20)) / (stepRange.high - stepRange.low)
+      ? (2 * (viewportH - 20)) /
+        (stepRange.high - stepRange.low + Math.max(0, staffGapSteps))
       : 0;
-  const pxPerUnit = Math.max(
-    basePxPerUnit,
-    estimatedStaffSpace * SPACES_PER_UNIT,
-  );
+  let pxPerUnit =
+    Math.max(basePxPerUnit, estimatedStaffSpace * SPACES_PER_UNIT) *
+    scoreScale;
   // Canvas width: the clef column as the drawing figures it
   // (brace + clefs + time signature, from the estimated staff
   // space) plus the laid-out score, ending a small, definite
@@ -2234,12 +2346,34 @@ export function GrandStaff({
             16,
         )
       : 0);
+  // Phrase systems justify to the container width (pianist
+  // review, 2026-12-17): a sparse system at the plain scale
+  // ended mid-card and read as cut off, final barline and
+  // all. Widen the spacing (never the noteheads) so the
+  // system ends at the right edge, capped so a sparse phrase
+  // does not stretch absurdly; a dense system keeps the
+  // plain scale and fitToWidth shrinks it whole instead.
+  if (fitToWidth && compact && quantized && layoutForWidth && viewportW > 0) {
+    const units = layoutForWidth.totalUnits;
+    if (units > 0) {
+      const desired =
+        (viewportW - 4 - firstBeatX +
+          spaceForWidth * (0.85 - FINAL_BARLINE_RIGHT_SPACES) -
+          18) /
+        units;
+      pxPerUnit = Math.max(pxPerUnit, Math.min(desired, pxPerUnit * 3));
+    }
+  }
   const scoreW = quantized
     ? firstBeatX +
       (layoutForWidth?.totalUnits ?? 0) * pxPerUnit -
       spaceForWidth * (0.85 - FINAL_BARLINE_RIGHT_SPACES) +
       18
     : 0;
+  const fitScale =
+    fitToWidth && compact && quantized
+      ? fitToWidthScale(scoreW, viewportW)
+      : 1;
   // Scroll-snap points at each barline as actually drawn —
   // an accidental-opening bar's barline sits further left, by
   // its inset (pianist review, 2026-12-13: at the scroll edge
@@ -2278,7 +2412,9 @@ export function GrandStaff({
       ? Math.min(
           16000,
           quantized
-            ? Math.max(viewportW, scoreW)
+            ? fitScale < 1
+              ? viewportW
+              : Math.max(viewportW, scoreW)
             : Math.max(
                 viewportW,
                 Math.ceil(contentSpanSec * (viewportW / FEEDBACK_WINDOW_SEC)),
@@ -2333,18 +2469,32 @@ export function GrandStaff({
   const draw = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const width = canvas.clientWidth;
+    const clientWidth = canvas.clientWidth;
     const height = canvas.clientHeight;
-    if (width === 0 || height === 0) return;
+    if (clientWidth === 0 || height === 0) return;
+    // fitToWidth: draw in the score's natural (wider) virtual
+    // coordinates and scale both axes down to the container,
+    // centered vertically, so the whole phrase — final
+    // barline and whole note included — is visible without
+    // scrolling. Internal layout keeps using virtual px.
+    const width = clientWidth / fitScale;
     const dpr = window.devicePixelRatio || 1;
-    if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
-      canvas.width = Math.round(width * dpr);
+    if (canvas.width !== Math.round(clientWidth * dpr) || canvas.height !== Math.round(height * dpr)) {
+      canvas.width = Math.round(clientWidth * dpr);
       canvas.height = Math.round(height * dpr);
     }
     const g = canvas.getContext("2d");
     if (!g) return;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g.clearRect(0, 0, width, height);
+    g.clearRect(0, 0, clientWidth, height);
+    g.setTransform(
+      dpr * fitScale,
+      0,
+      0,
+      dpr * fitScale,
+      0,
+      (dpr * (height - height * fitScale)) / 2,
+    );
 
     if (!colorsRef.current) {
       const styles = getComputedStyle(document.documentElement);
@@ -2368,7 +2518,9 @@ export function GrandStaff({
     // staff — no background seam at the clef column edge
     // (user review, 2026-12-15).
     g.fillStyle = colors.surface;
-    g.fillRect(0, 0, width, height);
+    // In virtual coordinates this also covers the fitToWidth
+    // letterbox margins above and below the scaled staff.
+    g.fillRect(0, -height, width, height * 3);
 
     // Draw one Unicode musical symbol with its anchor (glyphs.ts) at
     // (x, y). Scale is in px per font unit (staffSpace / 250 for the
@@ -2422,14 +2574,31 @@ export function GrandStaff({
     // its ledger line) on the lowest or highest covered note must
     // stay clear of the frame edge and its rounded corners. The
     // bottom gets extra room for the onset ticks below the plot.
-    const padTop = compact ? 6 : 12;
+    const hasTempoLane =
+      compact && quantized != null && quantized.showTempoMark !== false && !fitToWidth;
     // Extra bottom padding on the feedback score, on top of
     // stepRange's footroom, so a low left-hand head, its
     // accidental and its trace band all end well inside the
     // card instead of grazing its bottom edge (phone review,
     // 2026-12-13).
-    const padBottom = compact ? 28 : 20;
+    const padBottom = compact ? (fitToWidth ? 12 : 28) : 20;
     const gapSteps = Math.max(0, staffGapSteps);
+    // Solved top padding (see compactScorePadTop): on a
+    // short phrase system the fixed 6px left the treble top
+    // line inside the bar-number digits; the result card's
+    // tempo lane had masked the same arithmetic by shifting
+    // staff and numbers down together on a taller card.
+    const padTop = compact
+      ? compactScorePadTop({
+          height,
+          padBottom,
+          stepLow: stepRange ? stepRange.low : STEP_LOW,
+          stepHigh: stepRange ? stepRange.high : STEP_HIGH,
+          gapSteps,
+          hasTempoLane,
+          showBarNumbers: quantized?.beatsPerBar != null,
+        })
+      : 12;
     // Feedback crops the vertical span to the take's actual range
     // (plus room for bar numbers above and clefs below): the full
     // octave-beyond-the-staff span left half the card empty under
@@ -2532,8 +2701,8 @@ export function GrandStaff({
         : 0);
     const layout = quantized ? scoreLayout(quantized, accNeeds) : null;
     // pxPerUnit is the standard scale from the viewport width
-    // (about two and a half quarter-note-only bars across a
-    // portrait phone).
+    // (about three and a half quarter-note-only bars across
+    // a portrait phone).
     const unitPx = layout ? pxPerUnit : 0;
     const xForBeat = (beatPos: number) =>
       scoreX0 + (layout?.unitsAt(beatPos) ?? beatPos) * unitPx;
@@ -2608,8 +2777,8 @@ export function GrandStaff({
         : barlineInset;
     // The final barline's visual center: its thin line sits
     // at the plain inset and the thick line to its right, so
-    // a whole-bar value in the final bar centers against a
-    // point a little right of the inset (wholeBarCenterX).
+    // a whole-bar rest in the final bar centers against a
+    // point a little right of the inset (wholeBarRestCenterX).
     const finalBarlineCenterOffsetPx =
       quantized?.isFinalSystem === false
         ? 0
@@ -2687,22 +2856,10 @@ export function GrandStaff({
     const writtenSpans = quantized
       ? quantized.notes.map((note, index) => {
           // The band's px bounds, aligned to the head and its
-          // value (traceSpanBounds): a whole-bar value's band
-          // centers on its centered head instead of stretching
-          // beat-to-barline around it, and every band is cut
-          // exactly at its value's end (a following rest's
-          // glyph edge where a rest follows).
-          const centerX = wholeBarCenterX({
-            beatPos: note.beatPos,
-            durBeats: note.durBeats,
-            beatsPerBar: quantized.beatsPerBar,
-            firstDownbeatBeat: quantized.firstDownbeatBeat,
-            endBeat: quantized.endBeat,
-            xForBeat,
-            barlineInset,
-            barlineInsetFor,
-            rightEdgeOffsetPx: finalBarlineCenterOffsetPx,
-          });
+          // value (traceSpanBounds): every band is cut exactly
+          // at its value's end (a following rest's glyph edge
+          // where a rest follows). A whole note's head is at
+          // its ordinary start position, never bar-centered.
           const restAfter = quantized.rests.some(
             (rest) =>
               rest.staff === note.staff &&
@@ -2712,8 +2869,7 @@ export function GrandStaff({
           // at this value's written end: a sound that ran up
           // to it is cut clearly before that head, so the
           // band's tail never overlaps the next note
-          // (traceSpanBounds). A whole-bar next value's head
-          // centers in its bar, so its center is that head.
+          // (traceSpanBounds).
           const nextNote =
             !note.tieToNext &&
             traceEndBeat(note) >= note.beatPos + note.durBeats - 1e-6
@@ -2725,22 +2881,9 @@ export function GrandStaff({
                     ) <= 1e-6,
                 )
               : undefined;
-          const nextNoteX = nextNote
-            ? (wholeBarCenterX({
-                beatPos: nextNote.beatPos,
-                durBeats: nextNote.durBeats,
-                beatsPerBar: quantized.beatsPerBar,
-                firstDownbeatBeat: quantized.firstDownbeatBeat,
-                endBeat: quantized.endBeat,
-                xForBeat,
-                barlineInset,
-                barlineInsetFor,
-                rightEdgeOffsetPx: finalBarlineCenterOffsetPx,
-              }) ?? xForBeat(nextNote.beatPos))
-            : null;
+          const nextNoteX = nextNote ? writtenNoteHeadX(nextNote.beatPos, xForBeat) : null;
           const bounds = traceSpanBounds({
-            headX: centerX ?? xForBeat(note.beatPos),
-            wholeBarCenterX: centerX,
+            headX: writtenNoteHeadX(note.beatPos, xForBeat),
             barLeftX:
               note.beatPos <= 1e-6
                 ? xForBeat(note.beatPos) - barlineInset
@@ -2811,7 +2954,7 @@ export function GrandStaff({
           // A white (half/whole) head's extent, for hiding
           // the trace inside its counter (see
           // traceSegmentsOutsideWhiteHeads).
-          headX: centerX ?? xForBeat(note.beatPos),
+          headX: writtenNoteHeadX(note.beatPos, xForBeat),
           headHalfPx:
             staffSpace *
             (note.durBeats >= 4
@@ -3403,34 +3546,11 @@ export function GrandStaff({
           ? x - headRx + stemThickness / 2
           : x + headRx - stemThickness / 2;
       const placed: PlacedNote[] = quantized.notes.map((note, index) => {
-        // A value filling its whole bar — a whole note, a
-        // dotted half in 3/4, a half in 2/4 — centers between
-        // its barlines as actually drawn, at the bar's exact
-        // geometric center, independent of the other staff's
-        // contents and of any accidental it carries (pianist
-        // review, 2026-12-13), instead of sitting on the bar's
-        // first beat where its wide head would cross the
-        // opening barline.
-        const barCenter = wholeBarCenterX({
-          beatPos: note.beatPos,
-          durBeats: note.durBeats,
-          beatsPerBar: quantized.beatsPerBar,
-          firstDownbeatBeat: quantized.firstDownbeatBeat,
-          endBeat: quantized.endBeat,
-          xForBeat,
-          barlineInset,
-          barlineInsetFor,
-          rightEdgeOffsetPx: finalBarlineCenterOffsetPx,
-        });
-        const x =
-          barCenter != null
-            ? barCenter
-            : note.durBeats >= 4
-              ? (xForBeat(note.beatPos) +
-                  xForBeat(note.beatPos + note.durBeats)) /
-                  2 -
-                barlineInset
-              : xForBeat(note.beatPos);
+        // Every note stands at its ordinary start position on
+        // the beat grid — a whole note included. Only a
+        // whole-bar rest centers in its bar (user correction,
+        // 2026-12-17: 「全休符と間違えてないかな？」).
+        const x = writtenNoteHeadX(note.beatPos, xForBeat);
         const step = spelled.get(index)?.step ?? Math.round(diatonicStep(note.midi));
         const y = yForStep(step);
         const stemDown = stemDownFor(step, note.staff);
@@ -4173,7 +4293,8 @@ export function GrandStaff({
       // by the strip's half-thickness (12 glyph units) to put the
       // block's edge exactly on its line.
       // A whole-bar rest centers in the middle of its bar, between
-      // the barlines (the same center a whole note takes). Any
+      // the barlines (a whole note does not — it stands at its
+      // start position). Any
       // other rest centers exactly on its beat position on the
       // shared grid — the same x a notehead starting on that beat
       // centers on in the other staff — never shifted into the
@@ -4208,39 +4329,19 @@ export function GrandStaff({
       // that removes the glyph's built-in staff-line strip
       // never shaves the block itself.
       const blockHalfW = staffSpace * 0.74;
-      // The line a block rest hangs from (whole) or sits on
-      // (half), redrawn just past the block at the staff
-      // lines' own darkness, so the hanging/sitting relation
-      // is unambiguous at phone size without the segment
-      // sprawling into a wide bar of its own (pianist review,
-      // 2026-12-13, mandatory fixes: standard rest
-      // proportions).
-      const drawBlockRestLine = (cx: number, lineY: number, halfW: number) => {
-        g.save();
-        g.strokeStyle = colors.text;
-        g.globalAlpha = 0.56;
-        g.lineWidth = 1.12;
-        // Exactly on the block's edge (unrounded): the line
-        // the block hangs from or sits on, not a hair off it.
-        g.beginPath();
-        g.moveTo(cx - halfW - staffSpace * 0.1, lineY);
-        g.lineTo(cx + halfW + staffSpace * 0.1, lineY);
-        g.stroke();
-        g.restore();
-      };
       // Quarter/eighth/sixteenth rests share the notehead's
       // vertical scale; only the width is condensed.
       const restScaleX = glyphScale * 0.74;
       const restScaleY = headScale;
       for (const rest of quantized.rests) {
         // A whole-bar rest centers between its barlines as
-        // actually drawn — the same center a whole note takes,
-        // including when the following bar opens with an
+        // actually drawn, including when the following bar
+        // opens with an
         // accidental and its barline sits further left. Every
         // other rest centers on its beat position itself, the
         // notehead-center x for that beat.
         const barCenter = rest.wholeBar
-          ? wholeBarCenterX({
+          ? wholeBarRestCenterX({
               beatPos: rest.beatPos,
               // A whole-bar rest fills its bar whatever its
               // written duration says in this meter.
@@ -4305,7 +4406,9 @@ export function GrandStaff({
           );
           g.restore();
           // Top edge on the line: the block hangs from it.
-          drawBlockRestLine(cx, vertical.referenceY, (BLOCK_REST_SPACES.whole.width / 2) * staffSpace);
+          // No wing line of its own — the staff line itself
+          // is the line it hangs from (pianist review,
+          // 2026-12-17: the added line read as a hat brim).
         } else if (rest.durBeats >= 2) {
           const vertical = blockRestVertical({
             kind: "half",
@@ -4332,8 +4435,8 @@ export function GrandStaff({
             { forceOutline: true },
           );
           g.restore();
-          // Bottom edge on the line: the block sits on it.
-          drawBlockRestLine(cx, vertical.referenceY, (BLOCK_REST_SPACES.half.width / 2) * staffSpace);
+          // Bottom edge on the line: the block sits on it,
+          // with no added wing line (see whole rest above).
           if (rest.durBeats === 3) {
             drawGlyph(
               MUSIC_GLYPHS.augmentationDot,
@@ -4557,11 +4660,10 @@ export function GrandStaff({
       }
       g.globalAlpha = 1;
     }
-    // Bar numbers in the top lane, measured once so the tempo
-    // mark below can keep a guaranteed gap from every one of
-    // them and the numbers themselves draw from the same
-    // measurements. (The field names keep "pill" from the
-    // earlier circled design; no number is circled now.)
+    // Bar numbers in the top lane, measured once so the
+    // numbers draw from one set of measurements. (The field
+    // names keep "pill" from the earlier circled design; no
+    // number is circled now.)
     // One size and one baseline for every bar number, so the
     // row of numbers sits on a single line above the staff
     // whatever the bar widths (pianist review, 2026-12-13).
@@ -4586,7 +4688,7 @@ export function GrandStaff({
           barNumberAtBeat(bar, quantized.beatsPerBar, quantized.firstDownbeatBeat) +
           quantized.barNumberOffset;
         // Every complete bar is numbered, the first included
-        // (the tempo mark steps aside for it below): with bar 1
+        // (the tempo mark sits in its own lane above): with bar 1
         // unnumbered, counting to the final bar — and trusting
         // that its number is the number the words name — took
         // a leap (pianist review, 2026-12-13). A pickup before
@@ -4631,42 +4733,23 @@ export function GrandStaff({
     if (compact && quantized && quantized.showTempoMark !== false) {
       // Tempo mark above the staff: a quarter note (U+1D15F) and
       // the estimated BPM, small and aligned above the first note
-      // like the top-left of a score, clear of the clef's top
-      // (the treble clef reaches above the staff at the left edge).
-      // It keeps a guaranteed gap from every bar-number pill: a
-      // retake take numbers its first bar （第7小節…) right where
-      // the mark would sit, and a pickup take's first complete
-      // bar （第26小節 in session 14's third retake) can land just
-      // past the BPM digits, where the two nearly touched
-      // (pianist review, 2026-12-13). The mark steps left toward
-      // the corner when there is room, otherwise right past the
-      // number; the number itself never moves from its bar.
+      // like the top-left of a score, in its own lane over the
+      // bar numbers so it clears both them and the clef's top
+      // (the treble clef reaches above the staff at the left
+      // edge). Retake takes suppress it (sliceQuantizedSystem),
+      // so it never sits over a returned-to bar's number.
       const bpmLabel = `${Math.round(60 / quantized.beatSec)}`;
-      g.font = `700 ${Math.round(Math.max(11, Math.min(15, staffSpace * 0.78)))}px Georgia, "Times New Roman", serif`;
-      const tempoWidth =
-        staffSpace * (0.62 + 0.44 + 0.26) + g.measureText(bpmLabel).width;
-      const tempoGap = Math.max(18, staffSpace * 0.8);
-      const tempoConflicts = (x: number) =>
-        barNumberPills.some(
-          (pill) =>
-            pill.pillRight > x - tempoGap &&
-            pill.pillLeft < x + tempoWidth + tempoGap,
-        );
-      let markX = scoreX0 - staffSpace * 0.3;
-      for (const pill of barNumberPills) {
-        if (
-          pill.pillRight <= markX - tempoGap ||
-          pill.pillLeft >= markX + tempoWidth + tempoGap
-        ) {
-          continue;
-        }
-        const leftX = pill.pillLeft - tempoGap - tempoWidth;
-        markX =
-          leftX >= 34 && !tempoConflicts(leftX)
-            ? leftX
-            : pill.pillRight + tempoGap;
-      }
-      const markY = TOP_LANE_BOTTOM_Y - 6;
+      g.font = `700 ${Math.round(Math.max(12, Math.min(15, staffSpace * 0.78)))}px Georgia, "Times New Roman", serif`;
+      // Above the first note, in the tempo lane over the bar
+      // numbers: no sideways stepping to dodge bar number 1,
+      // which is what landed the mark on the treble clef's
+      // top (user phone screenshot, 2026-12-17). The lane
+      // keeps it clear of the numbers below and the clef top
+      // under them, and it stays at the head of the score,
+      // where a tempo mark belongs — never walked right past
+      // later bar numbers, where it read as a tempo change.
+      const markX = scoreX0 - staffSpace * 0.3;
+      const markY = hasTempoLane ? TEMPO_MARK_Y : TOP_LANE_BOTTOM_Y - 6;
       g.fillStyle = colors.text;
       g.globalAlpha = 0.92;
       // The music font's quarter note, outline-drawn, sized to
@@ -4686,7 +4769,7 @@ export function GrandStaff({
       const eqT = Math.max(1.2, staffSpace * 0.085);
       g.fillRect(eqX, markY - staffSpace * 0.14, eqW, eqT);
       g.fillRect(eqX, markY + staffSpace * 0.14 - eqT, eqW, eqT);
-      g.font = `700 ${Math.round(Math.max(11, Math.min(15, staffSpace * 0.78)))}px Georgia, "Times New Roman", serif`;
+      g.font = `700 ${Math.round(Math.max(12, Math.min(15, staffSpace * 0.78)))}px Georgia, "Times New Roman", serif`;
       g.textAlign = "left";
       g.textBaseline = "middle";
       g.fillText(bpmLabel, eqX + eqW + staffSpace * 0.26, markY + 1);
@@ -4716,7 +4799,7 @@ export function GrandStaff({
       // Shared alphabetic baseline: every digit's foot on the
       // same line, not centered per-glyph.
       g.textBaseline = "alphabetic";
-      const numberY = TOP_LANE_BOTTOM_Y - 5;
+      const numberY = barNumberBaselineY(hasTempoLane);
       for (const pill of barNumberPills) {
         const { x, label, fontPx } = pill;
         g.font = `italic 700 ${fontPx}px Georgia, "Times New Roman", serif`;
@@ -4752,7 +4835,7 @@ export function GrandStaff({
       g.strokeStyle = colors.surface;
       g.stroke();
     }
-  }, [active, compact, quantized, musicFontReady, staffGapSteps, pxPerUnit, stepRange]);
+  }, [active, compact, quantized, musicFontReady, staffGapSteps, pxPerUnit, stepRange, fitScale, fitToWidth]);
 
   useEffect(() => {
     const onResize = () => draw();
@@ -4835,7 +4918,7 @@ export function GrandStaff({
         ref={setOuterEl}
         className={`relative overflow-hidden bg-[var(--surface)] ${
           compact
-            ? // Phone-first score height: with the two-and-a-
+            ? // Phone-first score height: with the three-and-a-
               // half-bars-across horizontal scale, this keeps
               // the staff space in proportion to the note
               // spacing (heads neither crowding nor dwarfing
@@ -4847,9 +4930,14 @@ export function GrandStaff({
               // space stays the same while the bar numbers sit
               // close above the staff and the empty card below
               // the bass staff shrinks.
-              "h-[clamp(238px,27dvh,288px)] shrink-0 rounded-2xl"
+              "h-[clamp(216px,25dvh,260px)] shrink-0 rounded-2xl"
             : "min-h-0 flex-1 rounded-3xl"
         }`}
+        style={
+          compact && compactHeightPx != null
+            ? { height: compactHeightPx }
+            : undefined
+        }
       >
         {compact ? (
           // Feedback: one grand staff per take, scrolling

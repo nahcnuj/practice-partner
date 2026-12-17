@@ -259,7 +259,6 @@ describe("trace bounds aligned to head and value", () => {
   test("an ordinary note's band is cut exactly at its value's end", () => {
     const bounds = traceSpanBounds({
       headX: 100,
-      wholeBarCenterX: null,
       barLeftX: 60,
       barRightX: 220,
       headWidthPx: 16,
@@ -278,7 +277,6 @@ describe("trace bounds aligned to head and value", () => {
   test("before a rest the band stops with clear air", () => {
     const bounds = traceSpanBounds({
       headX: 100,
-      wholeBarCenterX: null,
       barLeftX: 60,
       barRightX: 220,
       headWidthPx: 16,
@@ -299,7 +297,6 @@ describe("trace bounds aligned to head and value", () => {
   test("before the next note the band stops clear of its head", () => {
     const bounds = traceSpanBounds({
       headX: 100,
-      wholeBarCenterX: null,
       barLeftX: 60,
       barRightX: 260,
       headWidthPx: 16,
@@ -318,7 +315,6 @@ describe("trace bounds aligned to head and value", () => {
     // A tied note sounds through into its next piece.
     const tied = traceSpanBounds({
       headX: 100,
-      wholeBarCenterX: null,
       barLeftX: 60,
       barRightX: 260,
       headWidthPx: 16,
@@ -335,7 +331,6 @@ describe("trace bounds aligned to head and value", () => {
   test("a band ending on a barline stops clear of the line", () => {
     const bounds = traceSpanBounds({
       headX: 100,
-      wholeBarCenterX: null,
       barLeftX: 60,
       barRightX: 220,
       headWidthPx: 16,
@@ -352,48 +347,33 @@ describe("trace bounds aligned to head and value", () => {
     expect(bounds.toX).toBeLessThan(220);
   });
 
-  test("a whole-bar value's band runs from its head to the sound's end", () => {
+  test("a whole note's band runs from its start-position head to the sound's end", () => {
+    // A whole note stands at its ordinary start position (not
+    // bar-centered — that is the whole-bar rest's placement,
+    // user correction 2026-12-17); its band runs right from
+    // that head and stops clear of the final barline.
     const bounds = traceSpanBounds({
-      headX: 200,
-      wholeBarCenterX: 200,
+      headX: 140,
       barLeftX: 120,
       barRightX: 280,
       headWidthPx: 24,
       rawFraction: 1,
-      valueEndX: 280,
+      valueEndX: 292,
+      barlineAfterX: 280,
       restAfterX: null,
       tieToNext: false,
       staffSpace: 14,
     });
-    // Starts at the centered head's center and runs right,
-    // stopping clear of the bar's right barline: the final
-    // note's trace emerges from behind its white head instead
-    // of vanishing inside it.
-    expect(bounds.fromX).toBe(200);
-    expect(bounds.toX).toBeCloseTo(280 - 14 * TRACE_FINAL_GAP_SPACES);
+    expect(bounds.fromX).toBe(140);
+    expect(bounds.toX).toBeCloseTo(280 - 14 * TRACE_BARLINE_GAP_SPACES);
     const visible = traceSegmentsOutsideWhiteHeads(
       bounds.fromX,
       bounds.toX,
-      [{ fromX: 188, toX: 212 }],
+      [{ fromX: 128, toX: 152 }],
       14,
     );
     expect(visible.length).toBe(1);
-    expect(visible[0]?.fromX).toBe(212);
-    // A damped whole-bar value still emerges past the rim.
-    const damped = traceSpanBounds({
-      headX: 200,
-      wholeBarCenterX: 200,
-      barLeftX: 120,
-      barRightX: 280,
-      headWidthPx: 24,
-      rawFraction: 0.2,
-      valueEndX: 280,
-      restAfterX: null,
-      tieToNext: false,
-      staffSpace: 14,
-    });
-    expect(damped.toX).toBeGreaterThan(212);
-    expect(damped.toX).toBeLessThan(bounds.toX);
+    expect(visible[0]?.fromX).toBe(152);
   });
 });
 

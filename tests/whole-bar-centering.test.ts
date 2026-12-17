@@ -1,19 +1,23 @@
-// Whole-bar centering (user, 2026-12-13:
-// 「全音符センタリングは端末関係ない」): a value that fills
-// its bar — a whole note, a dotted half in 3/4, a half in
-// 2/4, a whole-bar rest — sits at the center between its
-// barlines as actually drawn, whatever the device width.
-// The drawn barlines are not always a plain inset before the
-// beat positions: a following bar opening with an accidental
+// Whole-bar rest centering vs whole-note placement (user
+// correction, 2026-12-17: 「全休符と間違えてないかな？」):
+// a whole-bar REST centers between its barlines as actually
+// drawn, whatever the device width; a whole NOTE (or any
+// bar-filling note) stands at its ordinary start position,
+// aligned with the other staff's downbeat. The drawn
+// barlines are not always a plain inset before the beat
+// positions: a following bar opening with an accidental
 // pushes its barline further left, and the final barline
 // sits before the end of the grid. These tests pin the
-// center to the drawn edges in each of those cases.
+// rest's center to the drawn edges, and the note's head to
+// its start beat.
 
 import { describe, expect, test } from "bun:test";
 import {
   accidentalNeeds,
+  fitToWidthScale,
   scoreLayout,
-  wholeBarCenterX,
+  writtenNoteHeadX,
+  wholeBarRestCenterX,
 } from "../client/src/GrandStaff";
 import type {
   NotationNote,
@@ -34,7 +38,7 @@ function center(args: {
   rightEdgeOffsetPx?: number;
 }) {
   const pxPerBeat = args.pxPerBeat ?? 30;
-  return wholeBarCenterX({
+  return wholeBarRestCenterX({
     beatPos: args.beatPos,
     durBeats: args.durBeats,
     beatsPerBar: args.beatsPerBar,
@@ -48,24 +52,22 @@ function center(args: {
   });
 }
 
-describe("whole-bar centering", () => {
-  test("whole note in a middle bar centers between its barlines", () => {
+describe("whole-bar rest centering", () => {
+  test("whole-bar rest in a middle bar centers between its barlines", () => {
     // Bar 2 spans beats 4-8: barlines at 140+120-12=248 and
     // 140+240-12=368, center 308.
     expect(center({ beatPos: 4, durBeats: 4, beatsPerBar: 4, endBeat: 12 })).toBe(308);
   });
 
-  test("whole note in the final bar centers against the final barline", () => {
+  test("whole-bar rest in the final bar centers against the final barline", () => {
     // Final bar beats 8-12: barlines 368 and 140+360-12=488.
     expect(center({ beatPos: 8, durBeats: 4, beatsPerBar: 4, endBeat: 12 })).toBe(428);
   });
 
-  test("the final bar's left-hand whole note sits at the geometric center", () => {
-    // Pianist review (2026-12-13): the demo's final bar, a
-    // left-hand whole note under right-hand quarters. Its
-    // head center is the exact midpoint of the barlines as
-    // drawn — the opening barline and the final barline —
-    // whatever the other staff holds.
+  test("the final bar's whole-bar rest sits at the geometric center", () => {
+    // The rest's center is the exact midpoint of the
+    // barlines as drawn — the opening barline and the final
+    // barline — whatever the other staff holds.
     const x = center({ beatPos: 28, durBeats: 4, beatsPerBar: 4, endBeat: 32 });
     const leftBarline = 140 + 28 * 30 - 12;
     const finalBarline = 140 + 32 * 30 - 12;
@@ -127,13 +129,13 @@ describe("whole-bar centering", () => {
     ).toBe(218);
   });
 
-  test("bar-filling values in other meters center the same way", () => {
-    // Dotted half filling 3/4 (beats 3-6): barlines
+  test("whole-bar rests in other meters center the same way", () => {
+    // Whole-bar rest in 3/4 (beats 3-6): barlines
     // 140+90-12=218 and 140+180-12=308.
     expect(center({ beatPos: 3, durBeats: 3, beatsPerBar: 3, endBeat: 9 })).toBe(263);
-    // Half filling 2/4 (beats 2-4): barlines 188 and 248.
+    // Whole-bar rest in 2/4 (beats 2-4): barlines 188 and 248.
     expect(center({ beatPos: 2, durBeats: 2, beatsPerBar: 2, endBeat: 6 })).toBe(218);
-    // Whole note filling 2/2 is four quarter units, as 4/4.
+    // Whole-bar rest in 2/2 is four quarter units, as 4/4.
     expect(center({ beatPos: 4, durBeats: 4, beatsPerBar: 4, endBeat: 8 })).toBe(308);
   });
 
@@ -155,16 +157,13 @@ describe("whole-bar centering", () => {
     }
   });
 
-test("the demo's final bar centers in the real layout, at phone scale", () => {
-    // Not a fake beat grid: the actual scoreLayout spacing
-    // for a final bar holding right-hand E4 G4 C5(half)
-    // over a left-hand whole note, laid out at a portrait
-    // phone's px-per-unit. The whole note's head center is
-    // the exact midpoint of the barlines as drawn — the
-    // opening barline and the final barline's visual
-    // center — whatever the other staff holds, and it sits
-    // well right of the bar's first beat, where an
-    // uncentered whole note would stand (issue #19).
+test("result screen: whole note at start, aligned with bass downbeat", () => {
+    // User screenshot 2026-12-17 (result, bar 3): right-hand
+    // whole note (white head, no stem) over a left-hand half
+    // note (white head with stem) + half rest. The whole note
+    // stands at the bar's first beat — same x as the bass
+    // half note — NOT at the bar's center; centering it read
+    // as a late entry against the left hand.
     const note = (
       midi: number,
       beatPos: number,
@@ -182,62 +181,124 @@ test("the demo's final bar centers in the real layout, at phone scale", () => {
     });
     const quantized: QuantizedOverlay = {
       notes: [
-        note(64, 24, 1),
-        note(60, 25, 1),
-        note(62, 26, 2),
-        note(48, 24, 1),
-        note(64, 28, 1),
-        note(67, 29, 1),
-        note(72, 30, 2),
-        note(48, 28, 4),
+        note(69, 0, 1), note(67, 1, 1), note(72, 2, 1), note(67, 3, 1),
+        note(48, 0, 2),
+        note(69, 4, 1), note(67, 5, 1), note(64, 6, 1), note(62, 7, 1),
+        note(43, 4, 2),
+        note(64, 8, 4),
+        note(48, 8, 2),
       ],
       rests: [
-        { staff: "bass", start: 25, beatPos: 25, durBeats: 1, wholeBar: false },
-        { staff: "bass", start: 26, beatPos: 26, durBeats: 2, wholeBar: false },
+        { staff: "bass", start: 2, beatPos: 2, durBeats: 2, wholeBar: false },
+        { staff: "bass", start: 6, beatPos: 6, durBeats: 2, wholeBar: false },
+        { staff: "bass", start: 10, beatPos: 10, durBeats: 2, wholeBar: false },
       ],
       beatSec: 0.53,
       origin: 0,
       beatsPerBar: 4,
       timeSigNumerator: 4,
       timeSigDenominator: 4,
-      barNumberOffset: 6,
+      barNumberOffset: 0,
       layoutBeatsPerBar: 4,
-      firstDownbeatBeat: 24,
-      endBeat: 32,
+      firstDownbeatBeat: 0,
+      endBeat: 12,
     };
     const layout = scoreLayout(quantized, accidentalNeeds(quantized));
-    const staffSpace = 13;
+    const staffSpace = 15;
     const unitPx = 28;
-    const scoreX0 = 150;
-    const xForBeat = (beat: number) =>
-      scoreX0 + layout.unitsAt(beat) * unitPx;
+    const scoreX0 = 140;
+    const xForBeat = (beat: number) => scoreX0 + layout.unitsAt(beat) * unitPx;
     const barlineInset = staffSpace * 0.85;
-    const finalCenterOffset = staffSpace * 0.28;
-    const x = wholeBarCenterX({
-      beatPos: 28,
-      durBeats: 4,
-      beatsPerBar: 4,
-      firstDownbeatBeat: 24,
-      endBeat: 32,
-      xForBeat,
-      barlineInset,
+    const wholeNoteX = writtenNoteHeadX(8, xForBeat);
+    const bassHalfX = writtenNoteHeadX(8, xForBeat);
+    expect(wholeNoteX).toBe(bassHalfX);
+    expect(wholeNoteX).toBe(xForBeat(8));
+    // Clear of the opening barline (inset 0.85 spaces > whole
+    // head half-width ~0.73), and well left of bar center.
+    const leftBarline = xForBeat(8) - barlineInset;
+    const finalBarline = xForBeat(12) - barlineInset;
+    expect(wholeNoteX - staffSpace * 0.73).toBeGreaterThan(leftBarline);
+    expect(wholeNoteX).toBeLessThan((leftBarline + finalBarline) / 2 - staffSpace);
+    // A whole-bar rest in that same bar would center instead.
+    const restX = wholeBarRestCenterX({
+      beatPos: 8, durBeats: 4, beatsPerBar: 4, firstDownbeatBeat: 0,
+      endBeat: 12, xForBeat, barlineInset,
       barlineInsetFor: () => barlineInset,
-      rightEdgeOffsetPx: finalCenterOffset,
+      rightEdgeOffsetPx: staffSpace * 0.28,
     });
-    const leftBarline = xForBeat(28) - barlineInset;
-    const finalBarlineCenter = xForBeat(32) - barlineInset + finalCenterOffset;
-    expect(x).not.toBeNull();
-    expect(x ?? 0).toBeCloseTo((leftBarline + finalBarlineCenter) / 2, 6);
-    // Centered, not on the first beat: clear air to both
-    // barlines, and right of the right hand's first note.
-    expect((x ?? 0) - leftBarline).toBeGreaterThan(staffSpace * 2);
-    expect(finalBarlineCenter - (x ?? 0)).toBeGreaterThan(staffSpace * 2);
-    expect(x ?? 0).toBeGreaterThan(xForBeat(28) + staffSpace);
+    expect(restX).not.toBeNull();
+    expect(restX ?? 0).toBeGreaterThan(wholeNoteX + staffSpace);
+  });
+
+  test("phrase staff: whole note at start and both bars fit phone width", () => {
+    // User screenshot 2026-12-17: imagined phrase bars 2-3 —
+    // right-hand quarters, then a whole note over a bass half
+    // note + half rest, cut at the right edge. The whole note
+    // stands at its start beat (aligned with the bass), and
+    // fitToWidth shrinks the two bars into a phone-width
+    // container so the final barline is not cut.
+    const note = (
+      midi: number,
+      beatPos: number,
+      durBeats: number,
+    ): NotationNote => ({
+      midi,
+      staff: midi >= 60 ? "treble" : "bass",
+      start: beatPos,
+      beatPos,
+      durBeats,
+      rawBeatPos: beatPos,
+      rawDurBeats: durBeats,
+      tieFromPrev: false,
+      tieToNext: false,
+    });
+    const quantized: QuantizedOverlay = {
+      notes: [
+        note(69, 0, 1), note(67, 1, 1), note(64, 2, 1), note(62, 3, 1),
+        note(48, 0, 2),
+        note(64, 4, 4),
+        note(48, 4, 2),
+      ],
+      rests: [
+        { staff: "bass", start: 2, beatPos: 2, durBeats: 2, wholeBar: false },
+        { staff: "bass", start: 6, beatPos: 6, durBeats: 2, wholeBar: false },
+      ],
+      beatSec: 0.53,
+      origin: 0,
+      beatsPerBar: 4,
+      timeSigNumerator: 4,
+      timeSigDenominator: 4,
+      barNumberOffset: 1,
+      layoutBeatsPerBar: 4,
+      firstDownbeatBeat: 0,
+      endBeat: 8,
+    };
+    const layout = scoreLayout(quantized, accidentalNeeds(quantized));
+    const staffSpace = 15;
+    const unitPx = 28;
+    const scoreX0 = 140;
+    const xForBeat = (beat: number) => scoreX0 + layout.unitsAt(beat) * unitPx;
+    const barlineInset = staffSpace * 0.85;
+    const wholeNoteX = writtenNoteHeadX(4, xForBeat);
+    expect(wholeNoteX).toBe(xForBeat(4));
+    expect(wholeNoteX).toBe(writtenNoteHeadX(4, xForBeat)); // bass half, same beat
+    const leftBarline = xForBeat(4) - barlineInset;
+    const finalBarline = xForBeat(8) - barlineInset;
+    expect(wholeNoteX).toBeLessThan((leftBarline + finalBarline) / 2);
+    const scoreW = xForBeat(8) - barlineInset + staffSpace * 0.46 + 18;
+    const viewportW = 320;
+    const scale = fitToWidthScale(scoreW, viewportW);
+    expect(scale).toBeLessThanOrEqual(1);
+    expect(scoreW * scale).toBeLessThanOrEqual(viewportW);
+    const headHalf = (staffSpace * 1.46) / 2;
+    expect((wholeNoteX + headHalf) * scale).toBeLessThan(viewportW);
+    expect(fitToWidthScale(200, 390)).toBe(1);
+    expect(fitToWidthScale(0, 390)).toBe(1);
   });
 
   test("values that do not fill their bar are not centered", () => {
-    // Half note in 4/4, whole note starting mid-bar, and no
-    // meter read at all.
+    // A rest not filling its bar, one starting mid-bar, and
+    // no meter read at all: no centering.
     expect(center({ beatPos: 4, durBeats: 2, beatsPerBar: 4, endBeat: 12 })).toBeNull();
     expect(center({ beatPos: 6, durBeats: 4, beatsPerBar: 4, endBeat: 12 })).toBeNull();
     expect(center({ beatPos: 0, durBeats: 4, beatsPerBar: null, endBeat: 4 })).toBeNull();

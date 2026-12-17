@@ -2312,7 +2312,12 @@ export class ListeningEngine {
     for (const sample of samples) {
       for (const note of sample.notes) {
         const existing = open.get(note.midi);
-        if (existing && sample.t - existing.lastT <= 0.14) {
+        // A ringing pitch can drop out of the polyphonic
+        // samples for a few frames where the other hand's
+        // partials interfere with its fundamental (the demo's
+        // bass on a real phone); a gap this short is the same
+        // ring resurfacing, not a new note.
+        if (existing && sample.t - existing.lastT <= 0.24) {
           existing.run.push({ t: sample.t, amp: note.amp });
           existing.lastT = sample.t;
         } else {
@@ -2357,7 +2362,11 @@ export class ListeningEngine {
             troughIdx > segStart &&
             sample.t - trough.t <= 0.24 &&
             troughAmp <= segPeak * 0.4 &&
-            sample.amp >= runPeak * 0.35 &&
+            // A genuine re-attack comes back near the run's
+            // peak; a ring recovering from an interference dip
+            // only climbs part-way, and splitting there is
+            // what chopped the demo's bass into eighths.
+            sample.amp >= runPeak * 0.5 &&
             riseRatio >= 2.1 &&
             onsetNear
           ) {
@@ -2378,9 +2387,13 @@ export class ListeningEngine {
           }
           const peak = segment[peakIdx]?.amp ?? 0;
           if (peak <= 0) continue;
-          // Trim the leakage head and the decay tail.
+          // Trim the leakage head and the decay tail. The head
+          // bar stays low: when interference makes the peak
+          // land late in the ring, trimming at 30% of it cut
+          // the note's real attack off and the written note
+          // started half a beat late (demo bass, real phone).
           let startIdx = peakIdx;
-          while (startIdx > 0 && (segment[startIdx - 1]?.amp ?? 0) > peak * 0.3) {
+          while (startIdx > 0 && (segment[startIdx - 1]?.amp ?? 0) > peak * 0.14) {
             startIdx -= 1;
           }
           let endIdx = peakIdx;
@@ -2424,23 +2437,46 @@ export class ListeningEngine {
     // fades and the harmonics are all that is left. With no onset
     // striking it, that tail belongs to the note already sounding:
     // extend that note instead of writing a phantom.
+    // The same holds for a same-pitch fragment resurfacing close
+    // behind its parent even when an onset sits on it: in two-hand
+    // playing that onset is usually the OTHER hand's next note,
+    // and the fragment is the bass ring recovering from an
+    // interference dip — the demo's bar-1 ド3 came out as eighth
+    // fragments this way on a real phone. A genuine repeat comes
+    // back at comparable strength; a fragment is clearly weaker
+    // than the parent it trails, and short.
     notes.sort((a, b) => a.start - b.start || a.midi - b.midi);
     const mergedTails: NoteEvent[] = [];
     for (const note of notes) {
       const struck = onsets.some(
         (onset) => onset >= note.start - 0.1 && onset <= note.start + 0.1,
       );
-      const parent = struck
-        ? undefined
-        : mergedTails.find(
-            (other) =>
-              (other.midi === note.midi || other.midi === note.midi + 12) &&
-              other.start < note.start &&
-              other.start + other.dur >= note.start - 0.2 &&
-              (other.strength ?? 0) >= (note.strength ?? 0) * 0.45,
+      const parent = mergedTails.find((other) => {
+        if (other.start >= note.start) return false;
+        const gap = note.start - (other.start + other.dur);
+        if (other.midi === note.midi) {
+          const weakerFragment =
+            (note.strength ?? 0) <= (other.strength ?? 0) * 0.72 &&
+            note.dur <= 0.42;
+          return (
+            gap <= 0.5 &&
+            note.start - other.start <= 1.4 &&
+            (weakerFragment ||
+              (!struck &&
+                gap <= 0.2 &&
+                (other.strength ?? 0) >= (note.strength ?? 0) * 0.45))
           );
+        }
+        return (
+          !struck &&
+          other.midi === note.midi + 12 &&
+          gap <= 0.2 &&
+          (other.strength ?? 0) >= (note.strength ?? 0) * 0.45
+        );
+      });
       if (parent) {
         parent.dur = Math.min(3, Math.max(parent.dur, note.start + note.dur - parent.start));
+        parent.strength = Math.max(parent.strength ?? 0, note.strength ?? 0);
       } else {
         mergedTails.push(note);
       }
