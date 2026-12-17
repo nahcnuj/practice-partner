@@ -531,16 +531,14 @@ export function traceEndBeat(note: {
 // staff follows at the written end, it stops the same way
 // before that note's head (TRACE_NEXT_NOTE_GAP_SPACES from
 // its center), so the tail never overlaps the next note.
-// A value filling its whole bar is
-// centered between its barlines; its band likewise starts
-// at the head's center and runs right in proportion to how
-// much of the value actually sounded, stopping short of
-// the bar's right barline — it must emerge from behind the
-// white head and stay visible, above all when it is the
-// final note of the piece.
+// A whole note is NOT centered in its bar — that is the
+// whole-bar rest's placement (user correction, 2026-12-17:
+// 「全休符と間違えてないかな？」). Its head sits at its
+// ordinary start position like any other note, and its band
+// runs from there to where the sound ended, stopping short
+// of the bar's right barline.
 export function traceSpanBounds(args: {
   headX: number;
-  wholeBarCenterX: number | null;
   barLeftX: number;
   barRightX: number;
   headWidthPx: number;
@@ -559,26 +557,6 @@ export function traceSpanBounds(args: {
   staffSpace: number;
 }): { fromX: number; toX: number } {
   const { staffSpace } = args;
-  if (args.wholeBarCenterX != null) {
-    const headX = args.wholeBarCenterX;
-    // The furthest the band may run: clear air before the
-    // bar's right barline (the final barline in the last
-    // bar), so the terminus is the sound's end, not the line.
-    const limitX = args.barRightX - staffSpace * TRACE_FINAL_GAP_SPACES;
-    const room = Math.max(0, limitX - headX);
-    // In proportion to the sounded fraction of the value,
-    // but always far enough past the white head's right rim
-    // that a visible segment survives the masking below —
-    // the last note's trace must not vanish inside its head.
-    const length = Math.min(
-      room,
-      Math.max(
-        args.headWidthPx * 0.8,
-        room * Math.max(0, Math.min(1, args.rawFraction)),
-      ),
-    );
-    return { fromX: headX, toX: headX + length };
-  }
   let toX = args.valueEndX;
   // A sound ending at its bar's right barline stops with
   // clear air before the line — the band never crosses or
@@ -1023,10 +1001,12 @@ function noteColumnGeometry(
   return { leftSpaces: left, rightSpaces: right, signLeftSpaces: signLeft, signColumns };
 }
 
-// The center of a bar, for a value that fills the whole bar —
-// a whole note in 4/4 or 2/2, a dotted half in 3/4, a half in
-// 2/4, and a whole-bar rest in any meter. Engraving centers
-// such a value between its barlines, at any device width; the
+// The center of a bar, for a whole-bar REST only. A whole
+// note (or any bar-filling note) is not centered — it stands
+// at its ordinary start position (user correction,
+// 2026-12-17: 「全休符と間違えてないかな？」). Engraving
+// centers the whole-bar rest between its barlines, at any
+// device width; the
 // center is therefore figured from the barlines as actually
 // drawn, not from the beat positions: a following bar that
 // opens with an accidental pushes its barline further left
@@ -1034,13 +1014,12 @@ function noteColumnGeometry(
 // before the end of the grid with its thick line to the
 // right of that inset (rightEdgeOffsetPx: the visual center
 // of the thin-plus-thick pair), so both edges have to be the
-// drawn ones or the value sits visibly off-center (user,
-// 2026-12-13: 「全音符センタリングは端末関係ない」). The
+// drawn ones or the rest sits visibly off-center. The
 // opening bar has no drawn left barline past the clefs; its
 // virtual barline a plain inset before the first beat is the
 // same edge every other bar uses. Returns null when the value
 // does not fill its bar from its first beat.
-export function wholeBarCenterX(args: {
+export function wholeBarRestCenterX(args: {
   beatPos: number;
   durBeats: number;
   beatsPerBar: number | null;
@@ -1074,6 +1053,20 @@ export function wholeBarCenterX(args: {
         (args.rightEdgeOffsetPx ?? 0)
       : args.xForBeat(barEnd) - args.barlineInsetFor(barEnd);
   return (left + right) / 2;
+}
+
+// A written note's head x: its ordinary start position on
+// the beat grid, whatever its duration. A whole note filling
+// its bar is NOT centered — centering is the whole-bar
+// rest's placement only (user correction, 2026-12-17:
+// 「全休符と間違えてないかな？」). Centering the whole note
+// also broke the vertical alignment with the other staff's
+// downbeat note, reading as a late entry.
+export function writtenNoteHeadX(
+  beatPos: number,
+  xForBeat: (beatPos: number) => number,
+): number {
+  return xForBeat(beatPos);
 }
 
 // Engraving spacing on ONE beat grid shared by both staves, so
@@ -2064,11 +2057,23 @@ export interface ScoreCaption {
   detail?: string;
 }
 
+// Scale that shrinks a whole score (both axes, so noteheads
+// shrink with the spacing) to fit the viewport width with no
+// sideways scroll. Used for the two-bar imagined-phrase staff:
+// at the standard feedback scale its second bar ran past a
+// phone's width and the final whole note was cut at the edge,
+// reading as off-center (user, 2026-12-17). Never enlarges.
+export function fitToWidthScale(scoreW: number, viewportW: number): number {
+  if (scoreW <= 0 || viewportW <= 0) return 1;
+  return Math.min(1, (viewportW - 4) / scoreW);
+}
+
 export function GrandStaff({
   staffGapSteps = 0,
   live,
   active,
   compact,
+  fitToWidth = false,
   quantized,
   caption,
   noteLabel,
@@ -2086,6 +2091,10 @@ export function GrandStaff({
   // On the practice screen the staff stays modest so the
   // coaching words and the pitch bar lead.
   compact: boolean;
+  // Shrink the whole staff to the container width instead of
+  // scrolling sideways (the imagined-phrase staff: two bars
+  // must be readable at a glance, final barline and all).
+  fitToWidth?: boolean;
   quantized: QuantizedOverlay | null;
   caption: ScoreCaption | null;
   noteLabel: string | null;
@@ -2240,6 +2249,10 @@ export function GrandStaff({
       spaceForWidth * (0.85 - FINAL_BARLINE_RIGHT_SPACES) +
       18
     : 0;
+  const fitScale =
+    fitToWidth && compact && quantized
+      ? fitToWidthScale(scoreW, viewportW)
+      : 1;
   // Scroll-snap points at each barline as actually drawn —
   // an accidental-opening bar's barline sits further left, by
   // its inset (pianist review, 2026-12-13: at the scroll edge
@@ -2278,7 +2291,9 @@ export function GrandStaff({
       ? Math.min(
           16000,
           quantized
-            ? Math.max(viewportW, scoreW)
+            ? fitScale < 1
+              ? viewportW
+              : Math.max(viewportW, scoreW)
             : Math.max(
                 viewportW,
                 Math.ceil(contentSpanSec * (viewportW / FEEDBACK_WINDOW_SEC)),
@@ -2333,18 +2348,32 @@ export function GrandStaff({
   const draw = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const width = canvas.clientWidth;
+    const clientWidth = canvas.clientWidth;
     const height = canvas.clientHeight;
-    if (width === 0 || height === 0) return;
+    if (clientWidth === 0 || height === 0) return;
+    // fitToWidth: draw in the score's natural (wider) virtual
+    // coordinates and scale both axes down to the container,
+    // centered vertically, so the whole phrase — final
+    // barline and whole note included — is visible without
+    // scrolling. Internal layout keeps using virtual px.
+    const width = clientWidth / fitScale;
     const dpr = window.devicePixelRatio || 1;
-    if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
-      canvas.width = Math.round(width * dpr);
+    if (canvas.width !== Math.round(clientWidth * dpr) || canvas.height !== Math.round(height * dpr)) {
+      canvas.width = Math.round(clientWidth * dpr);
       canvas.height = Math.round(height * dpr);
     }
     const g = canvas.getContext("2d");
     if (!g) return;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g.clearRect(0, 0, width, height);
+    g.clearRect(0, 0, clientWidth, height);
+    g.setTransform(
+      dpr * fitScale,
+      0,
+      0,
+      dpr * fitScale,
+      0,
+      (dpr * (height - height * fitScale)) / 2,
+    );
 
     if (!colorsRef.current) {
       const styles = getComputedStyle(document.documentElement);
@@ -2368,7 +2397,9 @@ export function GrandStaff({
     // staff — no background seam at the clef column edge
     // (user review, 2026-12-15).
     g.fillStyle = colors.surface;
-    g.fillRect(0, 0, width, height);
+    // In virtual coordinates this also covers the fitToWidth
+    // letterbox margins above and below the scaled staff.
+    g.fillRect(0, -height, width, height * 3);
 
     // Draw one Unicode musical symbol with its anchor (glyphs.ts) at
     // (x, y). Scale is in px per font unit (staffSpace / 250 for the
@@ -2608,8 +2639,8 @@ export function GrandStaff({
         : barlineInset;
     // The final barline's visual center: its thin line sits
     // at the plain inset and the thick line to its right, so
-    // a whole-bar value in the final bar centers against a
-    // point a little right of the inset (wholeBarCenterX).
+    // a whole-bar rest in the final bar centers against a
+    // point a little right of the inset (wholeBarRestCenterX).
     const finalBarlineCenterOffsetPx =
       quantized?.isFinalSystem === false
         ? 0
@@ -2687,22 +2718,10 @@ export function GrandStaff({
     const writtenSpans = quantized
       ? quantized.notes.map((note, index) => {
           // The band's px bounds, aligned to the head and its
-          // value (traceSpanBounds): a whole-bar value's band
-          // centers on its centered head instead of stretching
-          // beat-to-barline around it, and every band is cut
-          // exactly at its value's end (a following rest's
-          // glyph edge where a rest follows).
-          const centerX = wholeBarCenterX({
-            beatPos: note.beatPos,
-            durBeats: note.durBeats,
-            beatsPerBar: quantized.beatsPerBar,
-            firstDownbeatBeat: quantized.firstDownbeatBeat,
-            endBeat: quantized.endBeat,
-            xForBeat,
-            barlineInset,
-            barlineInsetFor,
-            rightEdgeOffsetPx: finalBarlineCenterOffsetPx,
-          });
+          // value (traceSpanBounds): every band is cut exactly
+          // at its value's end (a following rest's glyph edge
+          // where a rest follows). A whole note's head is at
+          // its ordinary start position, never bar-centered.
           const restAfter = quantized.rests.some(
             (rest) =>
               rest.staff === note.staff &&
@@ -2712,8 +2731,7 @@ export function GrandStaff({
           // at this value's written end: a sound that ran up
           // to it is cut clearly before that head, so the
           // band's tail never overlaps the next note
-          // (traceSpanBounds). A whole-bar next value's head
-          // centers in its bar, so its center is that head.
+          // (traceSpanBounds).
           const nextNote =
             !note.tieToNext &&
             traceEndBeat(note) >= note.beatPos + note.durBeats - 1e-6
@@ -2725,22 +2743,9 @@ export function GrandStaff({
                     ) <= 1e-6,
                 )
               : undefined;
-          const nextNoteX = nextNote
-            ? (wholeBarCenterX({
-                beatPos: nextNote.beatPos,
-                durBeats: nextNote.durBeats,
-                beatsPerBar: quantized.beatsPerBar,
-                firstDownbeatBeat: quantized.firstDownbeatBeat,
-                endBeat: quantized.endBeat,
-                xForBeat,
-                barlineInset,
-                barlineInsetFor,
-                rightEdgeOffsetPx: finalBarlineCenterOffsetPx,
-              }) ?? xForBeat(nextNote.beatPos))
-            : null;
+          const nextNoteX = nextNote ? writtenNoteHeadX(nextNote.beatPos, xForBeat) : null;
           const bounds = traceSpanBounds({
-            headX: centerX ?? xForBeat(note.beatPos),
-            wholeBarCenterX: centerX,
+            headX: writtenNoteHeadX(note.beatPos, xForBeat),
             barLeftX:
               note.beatPos <= 1e-6
                 ? xForBeat(note.beatPos) - barlineInset
@@ -2811,7 +2816,7 @@ export function GrandStaff({
           // A white (half/whole) head's extent, for hiding
           // the trace inside its counter (see
           // traceSegmentsOutsideWhiteHeads).
-          headX: centerX ?? xForBeat(note.beatPos),
+          headX: writtenNoteHeadX(note.beatPos, xForBeat),
           headHalfPx:
             staffSpace *
             (note.durBeats >= 4
@@ -3403,34 +3408,11 @@ export function GrandStaff({
           ? x - headRx + stemThickness / 2
           : x + headRx - stemThickness / 2;
       const placed: PlacedNote[] = quantized.notes.map((note, index) => {
-        // A value filling its whole bar — a whole note, a
-        // dotted half in 3/4, a half in 2/4 — centers between
-        // its barlines as actually drawn, at the bar's exact
-        // geometric center, independent of the other staff's
-        // contents and of any accidental it carries (pianist
-        // review, 2026-12-13), instead of sitting on the bar's
-        // first beat where its wide head would cross the
-        // opening barline.
-        const barCenter = wholeBarCenterX({
-          beatPos: note.beatPos,
-          durBeats: note.durBeats,
-          beatsPerBar: quantized.beatsPerBar,
-          firstDownbeatBeat: quantized.firstDownbeatBeat,
-          endBeat: quantized.endBeat,
-          xForBeat,
-          barlineInset,
-          barlineInsetFor,
-          rightEdgeOffsetPx: finalBarlineCenterOffsetPx,
-        });
-        const x =
-          barCenter != null
-            ? barCenter
-            : note.durBeats >= 4
-              ? (xForBeat(note.beatPos) +
-                  xForBeat(note.beatPos + note.durBeats)) /
-                  2 -
-                barlineInset
-              : xForBeat(note.beatPos);
+        // Every note stands at its ordinary start position on
+        // the beat grid — a whole note included. Only a
+        // whole-bar rest centers in its bar (user correction,
+        // 2026-12-17: 「全休符と間違えてないかな？」).
+        const x = writtenNoteHeadX(note.beatPos, xForBeat);
         const step = spelled.get(index)?.step ?? Math.round(diatonicStep(note.midi));
         const y = yForStep(step);
         const stemDown = stemDownFor(step, note.staff);
@@ -4173,7 +4155,8 @@ export function GrandStaff({
       // by the strip's half-thickness (12 glyph units) to put the
       // block's edge exactly on its line.
       // A whole-bar rest centers in the middle of its bar, between
-      // the barlines (the same center a whole note takes). Any
+      // the barlines (a whole note does not — it stands at its
+      // start position). Any
       // other rest centers exactly on its beat position on the
       // shared grid — the same x a notehead starting on that beat
       // centers on in the other staff — never shifted into the
@@ -4234,13 +4217,13 @@ export function GrandStaff({
       const restScaleY = headScale;
       for (const rest of quantized.rests) {
         // A whole-bar rest centers between its barlines as
-        // actually drawn — the same center a whole note takes,
-        // including when the following bar opens with an
+        // actually drawn, including when the following bar
+        // opens with an
         // accidental and its barline sits further left. Every
         // other rest centers on its beat position itself, the
         // notehead-center x for that beat.
         const barCenter = rest.wholeBar
-          ? wholeBarCenterX({
+          ? wholeBarRestCenterX({
               beatPos: rest.beatPos,
               // A whole-bar rest fills its bar whatever its
               // written duration says in this meter.
@@ -4752,7 +4735,7 @@ export function GrandStaff({
       g.strokeStyle = colors.surface;
       g.stroke();
     }
-  }, [active, compact, quantized, musicFontReady, staffGapSteps, pxPerUnit, stepRange]);
+  }, [active, compact, quantized, musicFontReady, staffGapSteps, pxPerUnit, stepRange, fitScale]);
 
   useEffect(() => {
     const onResize = () => draw();
