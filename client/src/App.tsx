@@ -1369,6 +1369,7 @@ export function App() {
                     live={null}
                     active={false}
                     compact
+                    fitToWidth
                     quantized={targetQuantized}
                     caption={{
                       summary: `${targetPhrase.label}（想像したフレーズ。ゆっくりでいいよ）${targetPhrase.imaginedNotes > 0 ? "。下の譜表の頭の音は想像で足した目安だよ" : ""}`,
@@ -2430,6 +2431,7 @@ function PhraseStaff({ phrase }: { phrase: PhraseSuggestion }) {
       live={null}
       active={false}
       compact
+      fitToWidth
       quantized={quantized}
       caption={{
         summary: `${phrase.label}。弾きたかった形を想像して書いた目安だよ。${phrase.imaginedNotes > 0 ? "下の譜表の頭の音は想像で足した目安だよ。" : ""}`,
