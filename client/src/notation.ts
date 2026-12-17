@@ -139,11 +139,11 @@ export function idealSpacingUnits(durBeats: number): number {
   );
 }
 const SCORE_CLEF_RESERVE_PX = 124; // brace + clefs + time signature + first-note inset
-const SCORE_PX_PER_UNIT_MIN = 27;
-const SCORE_PX_PER_UNIT_MAX = 35;
+const SCORE_PX_PER_UNIT_MIN = 24;
+const SCORE_PX_PER_UNIT_MAX = 31;
 export function scorePxPerUnit(viewportW: number): number {
   const usableW = (viewportW > 0 ? viewportW : 350) - SCORE_CLEF_RESERVE_PX;
-  const twoAndHalfQuarterBars = usableW / (2.5 * QUARTER_ONLY_BAR_UNITS);
+  const twoAndHalfQuarterBars = usableW / (2.85 * QUARTER_ONLY_BAR_UNITS);
   return Math.min(
     SCORE_PX_PER_UNIT_MAX,
     Math.max(SCORE_PX_PER_UNIT_MIN, twoAndHalfQuarterBars),
@@ -720,6 +720,37 @@ export function scoreBarBoundaries(quantized: QuantizedOverlay): number[] {
     boundaries.push(quantized.endBeat);
   }
   return boundaries;
+}
+
+/**
+ * Bar ranges for the imagined-phrase staff (user, 2026-12-17:
+ * 「フレーズの提示では段組みよろしく」): one complete bar per
+ * system (段), so a two-bar phrase reads at full size on a
+ * phone instead of shrinking both bars into one cramped row.
+ * A pickup packs with the first complete bar, as engraved.
+ * The result score does NOT use this — it stays one
+ * horizontally scrolling staff per take.
+ */
+export function phraseSystemRanges(
+  quantized: QuantizedOverlay,
+): { startBeat: number; endBeat: number }[] {
+  const boundaries = scoreBarBoundaries(quantized);
+  const ranges: { startBeat: number; endBeat: number }[] = [];
+  for (let i = 0; i < boundaries.length - 1; i++) {
+    const startBeat = boundaries[i] ?? 0;
+    const endBeat = boundaries[i + 1] ?? quantized.endBeat;
+    // Pickup segment (before the first downbeat): merge it
+    // into the following bar's system.
+    if (i === 0 && quantized.firstDownbeatBeat > 1e-6 && boundaries.length > 2) {
+      ranges.push({ startBeat, endBeat: boundaries[2] ?? endBeat });
+      i++;
+    } else {
+      ranges.push({ startBeat, endBeat });
+    }
+  }
+  return ranges.length > 0
+    ? ranges
+    : [{ startBeat: 0, endBeat: quantized.endBeat }];
 }
 
 /**

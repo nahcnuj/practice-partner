@@ -1,14 +1,13 @@
-// System wrapping （段組み） for the feedback score
-// (professional-pianist review + user report, 2026-12-13): each
-// take used to be one horizontally scrolling grand staff cut off
-// after the first few bars, so the overlap of a retake could not
-// be compared and the player asked whether only three bars had
-// been captured. The score now wraps at barlines into systems,
-// whole bars only, with bar numbers keeping their original
-// counting on every system.
+// System wrapping （段組み）: the imagined-phrase staff wraps
+// one complete bar per system (user, 2026-12-17) so it reads
+// at full size on a phone; the result score stays one
+// horizontally scrolling staff per take. Bar numbers keep
+// their original counting on every system, clefs repeat, and
+// the time signature stays on the first system only.
 
 import { describe, expect, test } from "bun:test";
 import {
+  phraseSystemRanges,
   quantizeNotes,
   scoreBarBoundaries,
   sliceQuantizedSystem,
@@ -123,5 +122,43 @@ describe("score systems", () => {
     }
     expect(notes).toBe(overlay.notes.length);
     expect(rests).toBe(overlay.rests.length);
+  });
+});
+
+describe("phrase system ranges", () => {
+  test("one complete bar per system for a two-bar phrase", () => {
+    const overlay = quantizeNotes(features(0, 8));
+    expect(overlay).not.toBeNull();
+    if (!overlay) return;
+    expect(phraseSystemRanges(overlay)).toEqual([
+      { startBeat: 0, endBeat: 4 },
+      { startBeat: 4, endBeat: 8 },
+    ]);
+    // Second system: clefs repeat (drawn by GrandStaff), no
+    // time signature, final barline, original bar number.
+    const ranges = phraseSystemRanges(overlay);
+    const second = sliceQuantizedSystem(
+      overlay,
+      ranges[1]?.startBeat ?? 0,
+      ranges[1]?.endBeat ?? 0,
+      { isFirst: false, isLast: true },
+    );
+    expect(second.showTimeSignature).toBe(false);
+    expect(second.isFinalSystem).toBe(true);
+    expect(
+      barNumberAtBeat(0, 4, second.firstDownbeatBeat) +
+        second.barNumberOffset,
+    ).toBe(2);
+  });
+
+  test("a pickup packs with the first complete bar", () => {
+    const overlay = quantizeNotes(features(2, 10));
+    expect(overlay).not.toBeNull();
+    if (!overlay) return;
+    // Pickup (2 beats) + bar 1 in the first system, bar 2 next.
+    expect(phraseSystemRanges(overlay)).toEqual([
+      { startBeat: 0, endBeat: 6 },
+      { startBeat: 6, endBeat: 10 },
+    ]);
   });
 });
