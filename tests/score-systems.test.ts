@@ -1,12 +1,16 @@
 // System wrapping （段組み）: the imagined-phrase staff wraps
-// one complete bar per system (user, 2026-12-17) so it reads
-// at full size on a phone; the result score stays one
-// horizontally scrolling staff per take. Bar numbers keep
-// their original counting on every system, clefs repeat, and
-// the time signature stays on the first system only.
+// only as density demands (user, 2026-12-17: 段組みよろしく,
+// then たった2小節で2段になるのはどうかな…): an ordinary
+// two-bar phrase is one system, a dense phrase wraps. The
+// result score stays one horizontally scrolling staff per
+// take. Bar numbers keep their original counting on every
+// system, clefs repeat, and the time signature stays on the
+// first system only.
 
 import { describe, expect, test } from "bun:test";
 import {
+  PHRASE_SYSTEM_MAX_UNITS,
+  phraseRangeUnits,
   phraseSystemRanges,
   quantizeNotes,
   scoreBarBoundaries,
@@ -43,6 +47,25 @@ function features(phase: number, count = 12): FeatureSummary {
     })),
     meter: { beatsPerBar: 4, beatUnit: 2, confidence: 0.95, phase, corrected: true },
     retakes: [],
+  };
+}
+
+// Continuous eighths / sixteenths in 4/4: dense bars whose
+// spacing would shrink below a readable staff space if a
+// two-bar phrase forced them into one row.
+function denseFeatures(perBeat: number, bars: number): FeatureSummary {
+  const count = perBeat * 4 * bars;
+  return {
+    ...features(0, count),
+    durationSec: count / perBeat,
+    onsetCount: count,
+    longestStretchSec: count / perBeat,
+    notes: Array.from({ length: count }, (_, i) => ({
+      midi: 60 + (i % 8),
+      start: i / perBeat,
+      dur: 1 / perBeat,
+    })),
+    meter: { beatsPerBar: 4, beatUnit: 4, confidence: 0.95, phase: 0, corrected: true },
   };
 }
 
@@ -131,40 +154,88 @@ describe("score systems", () => {
 });
 
 describe("phrase system ranges", () => {
-  test("one complete bar per system for a two-bar phrase", () => {
+  test("an ordinary two-bar phrase is one system, not two 段", () => {
     const overlay = quantizeNotes(features(0, 8));
     expect(overlay).not.toBeNull();
     if (!overlay) return;
+    // User, 2026-12-17: たった2小節で2段になるのはどうかな…
     expect(phraseSystemRanges(overlay)).toEqual([
-      { startBeat: 0, endBeat: 4 },
-      { startBeat: 4, endBeat: 8 },
+      { startBeat: 0, endBeat: 8 },
     ]);
-    // Second system: clefs repeat (drawn by GrandStaff), no
-    // time signature, final barline, original bar number.
-    const ranges = phraseSystemRanges(overlay);
-    const second = sliceQuantizedSystem(
-      overlay,
-      ranges[1]?.startBeat ?? 0,
-      ranges[1]?.endBeat ?? 0,
-      { isFirst: false, isLast: true },
+    expect(phraseRangeUnits(overlay, 0, 8)).toBeLessThan(
+      PHRASE_SYSTEM_MAX_UNITS,
     );
-    expect(second.showTimeSignature).toBe(false);
-    expect(second.isFinalSystem).toBe(true);
-    expect(
-      barNumberAtBeat(0, 4, second.firstDownbeatBeat) +
-        second.barNumberOffset,
-    ).toBe(2);
+    const system = sliceQuantizedSystem(overlay, 0, 8, {
+      isFirst: true,
+      isLast: true,
+    });
+    expect(system.showTimeSignature).toBe(true);
+    expect(system.isFinalSystem).toBe(true);
   });
 
-  test("a pickup packs with the first complete bar", () => {
+  test("a pickup packs with the following bars in one system", () => {
     const overlay = quantizeNotes(features(2, 10));
     expect(overlay).not.toBeNull();
     if (!overlay) return;
-    // Pickup (2 beats) + bar 1 in the first system, bar 2 next.
+    // Pickup (2 beats) + two complete bars, ordinary density:
+    // still one row.
     expect(phraseSystemRanges(overlay)).toEqual([
-      { startBeat: 0, endBeat: 6 },
-      { startBeat: 6, endBeat: 10 },
+      { startBeat: 0, endBeat: 10 },
     ]);
+  });
+
+  test("dense bars wrap, one bar per system", () => {
+    for (const perBeat of [2, 4]) {
+      const overlay = quantizeNotes(denseFeatures(perBeat, 2));
+      expect(overlay).not.toBeNull();
+      if (!overlay) return;
+      expect(phraseRangeUnits(overlay, 0, 8)).toBeGreaterThan(
+        PHRASE_SYSTEM_MAX_UNITS,
+      );
+      expect(phraseSystemRanges(overlay)).toEqual([
+        { startBeat: 0, endBeat: 4 },
+        { startBeat: 4, endBeat: 8 },
+      ]);
+      // Second system: clefs repeat (drawn by GrandStaff), no
+      // time signature, final barline, original bar number.
+      const second = sliceQuantizedSystem(overlay, 4, 8, {
+        isFirst: false,
+        isLast: true,
+      });
+      expect(second.showTimeSignature).toBe(false);
+      expect(second.isFinalSystem).toBe(true);
+      expect(
+        barNumberAtBeat(0, 4, second.firstDownbeatBeat) +
+          second.barNumberOffset,
+      ).toBe(2);
+    }
+  });
+
+  test("a long sparse phrase wraps balanced, not packed-then-lone", () => {
+    const overlay = quantizeNotes(features(0, 16));
+    expect(overlay).not.toBeNull();
+    if (!overlay) return;
+    // Four quarter-note bars: two systems of two bars each.
+    expect(phraseSystemRanges(overlay)).toEqual([
+      { startBeat: 0, endBeat: 8 },
+      { startBeat: 8, endBeat: 16 },
+    ]);
+  });
+
+  test("a suppressed tempo mark stays suppressed on systems", () => {
+    const overlay = quantizeNotes(features(0, 8));
+    expect(overlay).not.toBeNull();
+    if (!overlay) return;
+    // The imagined phrase starts slow: PhraseStaff sets
+    // showTempoMark false, and slicing must not revive it
+    // over the phrase's first bar.
+    const system = sliceQuantizedSystem(
+      { ...overlay, showTempoMark: false },
+      0,
+      8,
+      { isFirst: true, isLast: true },
+    );
+    expect(system.showTempoMark).toBe(false);
   });
 });
 
@@ -173,7 +244,7 @@ describe("phrase system size", () => {
   // the wrapped phrase had huge noteheads and towered over
   // the card (段組みにはできたが小さくなっていない). Pin
   // the compact size so it cannot creep back up.
-  test("a two-bar phrase stays near the old single-staff height", () => {
+  test("a phrase system stays compact at 144px", () => {
     expect(PHRASE_SYSTEM_HEIGHT_PX).toBeLessThanOrEqual(150);
     expect(PHRASE_SYSTEM_HEIGHT_PX * 2).toBeLessThanOrEqual(300);
     // Playing while reading must not be smaller than the
