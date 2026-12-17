@@ -21,8 +21,18 @@ type ListenEvent,
 type LiveState,
 type MeterHint,
 } from "./audio";
-import { GrandStaff, type ScoreCaption } from "./GrandStaff";
-import { quantizeNotes, splitScoreSegments } from "./notation";
+import {
+  GrandStaff,
+  SCORE_STAFF_GAP_STEPS,
+  type ScoreCaption,
+} from "./GrandStaff";
+import {
+  phraseSystemRanges,
+  quantizeNotes,
+  sliceQuantizedSystem,
+  splitScoreSegments,
+  type QuantizedOverlay,
+} from "./notation";
 import { suggestPhrase, type PhraseSuggestion } from "./phrase";
 import { analyzeRecordingUrl, type ReplayResult } from "./replay";
 import { summarizeMeasures } from "../../server/src/measures";
@@ -1415,18 +1425,12 @@ export function App() {
                 />
               ) : targetPhrase && phase !== "feedback" ? (
                 <div className="relative flex w-full max-w-[720px] shrink justify-center">
-                  <GrandStaff
-                    staffGapSteps={0}
-                    live={null}
-                    active={false}
-                    compact
-                    fitToWidth
+                  <PhraseSystems
                     quantized={targetQuantized}
+                    heightPx={192}
                     caption={{
                       summary: `${targetPhrase.label}（想像したフレーズ。ゆっくりでいいよ）${targetPhrase.imaginedNotes > 0 ? "。下の譜表の頭の音は想像で足した目安だよ" : ""}`,
                     }}
-                    noteLabel={null}
-                    placeholder={null}
                   />
                   {barOverlay}
                   {targetPhrase && phase === "idle" && !notice && (
@@ -1455,7 +1459,9 @@ export function App() {
               ) : (
                 <div className="flex h-[clamp(220px,42dvh,340px)] min-h-0 w-full shrink justify-center">
                   <GrandStaff
-                    staffGapSteps={0}
+                    staffGapSteps={
+                      phase === "feedback" ? SCORE_STAFF_GAP_STEPS : 0
+                    }
                     live={barLive}
                     active={phase === "listening"}
                     compact={phase === "feedback"}
@@ -2465,10 +2471,55 @@ function MeterCorrectionPanel({
 }
 
 /**
- * Imagined phrase notation for the next step: the same grand
- * staff, gap 0, bar numbers kept from the whole performance so
- * the place can be found in the score above.
+ * Imagined phrase notation for the next step, wrapped into
+ * systems (段組み, user 2026-12-17): one complete bar per 段
+ * at readable size, clefs repeated on every system, time
+ * signature on the first only, bar numbers kept from the
+ * whole performance. The result score above stays one
+ * horizontally scrolling staff; only the phrase wraps.
  */
+function PhraseSystems({
+  quantized,
+  caption,
+  heightPx,
+}: {
+  quantized: QuantizedOverlay | null;
+  caption: ScoreCaption;
+  heightPx: number;
+}) {
+  const systems = useMemo(() => {
+    if (!quantized) return [];
+    const ranges = phraseSystemRanges(quantized);
+    return ranges.map((range, i) =>
+      sliceQuantizedSystem(quantized, range.startBeat, range.endBeat, {
+        isFirst: i === 0,
+        isLast: i === ranges.length - 1,
+      }),
+    );
+  }, [quantized]);
+  if (!quantized || systems.length === 0) return null;
+  return (
+    <div className="flex w-full flex-col">
+      {systems.map((system, i) => (
+        <GrandStaff
+          key={i}
+          staffGapSteps={SCORE_STAFF_GAP_STEPS}
+          live={null}
+          active={false}
+          compact
+          fitToWidth
+          scoreScale={1.22}
+          compactHeightPx={heightPx}
+          quantized={system}
+          caption={i === systems.length - 1 ? caption : null}
+          noteLabel={null}
+          placeholder={null}
+        />
+      ))}
+    </div>
+  );
+}
+
 function PhraseStaff({ phrase }: { phrase: PhraseSuggestion }) {
   const quantized = useMemo(() => {
     const written = quantizeNotes(phrase.features, {
@@ -2477,18 +2528,12 @@ function PhraseStaff({ phrase }: { phrase: PhraseSuggestion }) {
     return written ? { ...written, showTempoMark: false } : null;
   }, [phrase]);
   return (
-    <GrandStaff
-      staffGapSteps={0}
-      live={null}
-      active={false}
-      compact
-      fitToWidth
+    <PhraseSystems
       quantized={quantized}
+      heightPx={208}
       caption={{
         summary: `${phrase.label}。弾きたかった形を想像して書いた目安だよ。${phrase.imaginedNotes > 0 ? "下の譜表の頭の音は想像で足した目安だよ。" : ""}`,
       }}
-      noteLabel={null}
-      placeholder={null}
     />
   );
 }
@@ -2586,7 +2631,7 @@ function SegmentStaff({
   );
   return (
     <GrandStaff
-      staffGapSteps={0}
+      staffGapSteps={SCORE_STAFF_GAP_STEPS}
       live={live}
       active={false}
       compact
