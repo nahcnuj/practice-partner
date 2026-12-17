@@ -18,9 +18,14 @@ import {
 } from "../client/src/notation";
 import { barNumberAtBeat } from "../server/src/measures";
 import {
+  BAR_NUMBER_CLEARANCE_PX,
+  barNumberBaselineY,
+  compactScorePadTop,
   PHRASE_PRACTICE_SYSTEM_HEIGHT_PX,
   PHRASE_SCORE_SCALE,
   PHRASE_SYSTEM_HEIGHT_PX,
+  SCORE_STAFF_GAP_STEPS,
+  trebleTopLineY,
 } from "../client/src/GrandStaff";
 import type { FeatureSummary } from "../client/src/audio";
 
@@ -259,5 +264,76 @@ describe("phrase system size", () => {
   test("phrase spacing scale shrinks, never enlarges", () => {
     expect(PHRASE_SCORE_SCALE).toBeLessThan(1);
     expect(PHRASE_SCORE_SCALE).toBeGreaterThan(0.6);
+  });
+});
+
+describe("bar number lane clearance", () => {
+  // User phone screenshot, 2026-12-17: on the phrase staff
+  // the bar numbers 2 and 3 sat ON the treble top line,
+  // though the result score (same component) was clear.
+  // The digits' baseline is fixed in px while the top
+  // line's distance below it scales with stepPx, so the
+  // short 144px phrase system — no tempo lane — pulled
+  // the line up into the digits. Pin the solved padding:
+  // the top line must end below the baseline with air, on
+  // every compact card the app draws.
+  const cases = [
+    // Phrase presentation and practice-while-playing: 144px,
+    // fitToWidth (padBottom 12), no tempo lane, cropped span
+    // floored at high 40.9 / low 14.6 (demo phrase notes).
+    { name: "phrase", height: PHRASE_SYSTEM_HEIGHT_PX, padBottom: 12, hasTempoLane: false },
+    { name: "practice phrase", height: PHRASE_PRACTICE_SYSTEM_HEIGHT_PX, padBottom: 12, hasTempoLane: false },
+    // Result score: tempo lane, padBottom 28, card height
+    // clamp(216px, 25dvh, 260px) — both ends.
+    { name: "result short", height: 216, padBottom: 28, hasTempoLane: true },
+    { name: "result tall", height: 260, padBottom: 28, hasTempoLane: true },
+    // Retake segment: result height, tempo suppressed.
+    { name: "retake", height: 216, padBottom: 28, hasTempoLane: false },
+  ];
+  for (const c of cases) {
+    test(`${c.name}: top line clears the bar numbers`, () => {
+      for (const stepHigh of [40.9, 45.8]) {
+        const args = {
+          height: c.height,
+          padBottom: c.padBottom,
+          stepLow: 14.6,
+          stepHigh,
+          gapSteps: SCORE_STAFF_GAP_STEPS,
+          hasTempoLane: c.hasTempoLane,
+          showBarNumbers: true,
+        };
+        const padTop = compactScorePadTop(args);
+        const topY = trebleTopLineY({ ...args, padTop });
+        expect(topY).toBeGreaterThanOrEqual(
+          barNumberBaselineY(c.hasTempoLane) + BAR_NUMBER_CLEARANCE_PX - 1e-9,
+        );
+      }
+    });
+  }
+
+  test("the old fixed 6px phrase padding really did overlap", () => {
+    const topY = trebleTopLineY({
+      height: PHRASE_SYSTEM_HEIGHT_PX,
+      padTop: 6,
+      padBottom: 12,
+      stepLow: 14.6,
+      stepHigh: 40.9,
+      gapSteps: SCORE_STAFF_GAP_STEPS,
+    });
+    expect(topY).toBeLessThan(barNumberBaselineY(false));
+  });
+
+  test("no bar numbers, no extra padding", () => {
+    expect(
+      compactScorePadTop({
+        height: PHRASE_SYSTEM_HEIGHT_PX,
+        padBottom: 12,
+        stepLow: 14.6,
+        stepHigh: 40.9,
+        gapSteps: SCORE_STAFF_GAP_STEPS,
+        hasTempoLane: false,
+        showBarNumbers: false,
+      }),
+    ).toBe(6);
   });
 });
