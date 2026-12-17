@@ -18,3 +18,8 @@ export const api = createActionClient<typeof Actions>();
 //
 // They are also available directly from "@hatch/space-sdk/client".
 export type { ApiRequest, ApiResponse } from "@hatch/space-sdk/client";
+
+// Space build: no static variant, no ads. The static build swaps
+// this module for static-api.ts, which exports the real values.
+export const isStaticBuild = false;
+export const scoreAdHtml: string | null = null;
