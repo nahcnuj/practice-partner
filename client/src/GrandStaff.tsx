@@ -427,10 +427,27 @@ export function beamStartY(args: {
   // go below the smallest cap/limit y; stem-up beams may not
   // go above the largest. The opposite side is bounded only
   // by the soft minima below.
+  // A group spanning more than the stem cap itself cannot keep
+  // every stem under the cap and still give the nearest head a
+  // real stem: the longest stem grows past the cap instead of
+  // the shortest vanishing into its head (pianist review,
+  // 2026-12-19, a C4-E5 group whose first stem disappeared).
+  const lengthSpanSpaces =
+    (Math.max(
+      ...columns.map((c) => dir * (slantPx * c.t - c.farthestY)),
+    ) -
+      Math.min(
+        ...columns.map((c) => dir * (slantPx * c.t - c.farthestY)),
+      )) /
+    staffSpace;
+  const capSpaces =
+    lengthSpanSpaces > STEM_MAX_SPACES - 1.8
+      ? Math.max(STEM_MAX_SPACES, lengthSpanSpaces + 2.45)
+      : STEM_MAX_SPACES;
   let hardLow = Number.NEGATIVE_INFINITY;
   let hardHigh = Number.POSITIVE_INFINITY;
   for (const column of columns) {
-    const capY = yForLength(column, STEM_MAX_SPACES);
+    const capY = yForLength(column, capSpaces);
     const limitStartY = yForLimit(column);
     if (stemDown) {
       hardHigh = Math.min(hardHigh, capY, limitStartY);
@@ -495,8 +512,15 @@ export function beamStartY(args: {
       lengths.reduce((sum, length) => sum + Math.abs(length - mean), 0) /
       lengths.length;
     // Range dominates: equal-looking stems matter more than
-    // every stem sitting exactly on the target length.
-    const score = range * 2 + targetError * 0.45 + spreadError * 0.2;
+    // every stem sitting exactly on the target length. A stem
+    // under the 2.45-space floor is penalised hard: a beam
+    // touching a head reads as part of the head, not a stem.
+    const stubError = lengths.reduce(
+      (sum, length) => sum + Math.max(0, 2.45 - length) ** 2,
+      0,
+    );
+    const score =
+      range * 2 + targetError * 0.45 + spreadError * 0.2 + stubError * 8;
     if (score < bestScore - 1e-9) {
       bestScore = score;
       bestY = candidate;
@@ -883,7 +907,12 @@ export function columnStemDirections(
     // farthest-note rule alone flipped the C5's stem up
     // against its neighbours (pianist review, 2026-12-13:
     // 「第1小節3音目のド5は下向きに統一する」).
-    if (staff === "treble" && steps.some((step) => step >= 35)) return true;
+    if (
+      !quantized.singleStaff &&
+      staff === "treble" &&
+      steps.some((step) => step >= 35)
+    )
+      return true;
     const farthest = steps.reduce((best, step) =>
       Math.abs(step - middle(staff)) > Math.abs(best - middle(staff)) ||
       (Math.abs(step - middle(staff)) === Math.abs(best - middle(staff)) && step > best)
@@ -2161,6 +2190,7 @@ export const PHRASE_SCORE_SCALE = 0.85;
 
 export function GrandStaff({
   staffGapSteps = 0,
+  singleStaff,
   live,
   active,
   compact,
@@ -2176,6 +2206,11 @@ export function GrandStaff({
   // Extra separation between the staves, in diatonic steps beyond
   // the minimum. 0 keeps one continuous diatonic axis.
   staffGapSteps?: number;
+  // One staff only (a vocal melody, say): draw just this staff's
+  // lines and clef — no second staff, no brace — and let notes
+  // outside it take ledger lines. Callers put every note/rest on
+  // this staff. Unset keeps the grand staff exactly as before.
+  singleStaff?: StaffKind;
   live: LiveState | null;
   active: boolean;
   // Feedback (振り返り): one grand staff per take, scrolling
@@ -2259,8 +2294,10 @@ export function GrandStaff({
   // notation gets the height instead of empty card.
   const stepRange = useMemo(() => {
     if (!compact || !quantized) return null;
-    let minStep = 18;
-    let maxStep = 38;
+    // A single staff frames its own five lines (plus wherever the
+    // notes reach on ledger lines), not the grand staff's span.
+    let minStep = singleStaff === "treble" ? 30 : 18;
+    let maxStep = singleStaff === "bass" ? 26 : 38;
     for (const note of quantized.notes) {
       const step = Math.round(diatonicStep(note.midi));
       minStep = Math.min(minStep, step);
@@ -2275,7 +2312,9 @@ export function GrandStaff({
       // cut off (pianist review, 2026-12-13). The 10.8 ceiling
       // keeps that margin even when nothing is low, so the
       // bass staff never sits on the card edge.
-      low: Math.max(STEP_LOW, Math.min(14.6, minStep - 6.0)),
+      low: singleStaff
+        ? Math.max(STEP_LOW, minStep - 6.0)
+        : Math.max(STEP_LOW, Math.min(14.6, minStep - 6.0)),
       // Headroom for the fixed top lane (bar numbers + tempo),
       // kept tight so the numbers sit close above the staff
       // as printed — about a space above the top line at
@@ -2288,9 +2327,11 @@ export function GrandStaff({
       // clef's top may reach into the lane's height, but
       // horizontally they stand clear of the numbers, which
       // sit at each bar's left end.
-      high: Math.max(40.9, maxStep + 3.8),
+      high: singleStaff
+        ? Math.min(STEP_HIGH, maxStep + 3.8)
+        : Math.max(40.9, maxStep + 3.8),
     };
-  }, [compact, quantized]);
+  }, [compact, quantized, singleStaff]);
   // Horizontal spacing is figured in staff spaces (a notehead
   // is ~1.1 spaces wide), so the unit must keep its proportion
   // to the staff space the height actually produces: on a tall
@@ -2303,7 +2344,7 @@ export function GrandStaff({
   const estimatedStaffSpace =
     compact && quantized && stepRange && viewportH > 0
       ? (2 * (viewportH - 20)) /
-        (stepRange.high - stepRange.low + Math.max(0, staffGapSteps))
+        (stepRange.high - stepRange.low + (singleStaff ? 0 : Math.max(0, staffGapSteps)))
       : 0;
   let pxPerUnit =
     Math.max(basePxPerUnit, estimatedStaffSpace * SPACES_PER_UNIT) *
@@ -2582,7 +2623,7 @@ export function GrandStaff({
     // card instead of grazing its bottom edge (phone review,
     // 2026-12-13).
     const padBottom = compact ? (fitToWidth ? 12 : 28) : 20;
-    const gapSteps = Math.max(0, staffGapSteps);
+    const gapSteps = singleStaff ? 0 : Math.max(0, staffGapSteps);
     // Solved top padding (see compactScorePadTop): on a
     // short phrase system the fixed 6px left the treble top
     // line inside the bar-number digits; the result card's
@@ -2809,9 +2850,13 @@ export function GrandStaff({
     // partway across.
     const drawStaffLines = (fromX = 30, toX?: number) => {
       g.strokeStyle = compact ? colors.text : colors.dim;
-      g.globalAlpha = compact ? 0.52 : 0.34;
-      g.lineWidth = compact ? 1.1 : 1;
-      for (const step of [...TREBLE_LINES, ...BASS_LINES]) {
+      g.globalAlpha = compact ? 0.72 : 0.34;
+      // Line weight follows the staff space past phone size, so a
+      // large single staff does not keep hairlines under big heads
+      // (pianist review, 2026-12-19). At phone scale this is 1.1px,
+      // exactly as before.
+      g.lineWidth = compact ? Math.max(1.1, staffSpace * 0.07) : 1;
+      for (const step of singleStaff === "treble" ? TREBLE_LINES : singleStaff === "bass" ? BASS_LINES : [...TREBLE_LINES, ...BASS_LINES]) {
         const y = Math.round(yForStep(step)) + 0.5;
         g.beginPath();
         g.moveTo(fromX, y);
@@ -3450,8 +3495,12 @@ export function GrandStaff({
     // ties, augmentation dots, and a final barline. No beat grid —
     // a score does not have one.
     if (quantized && quantized.notes.length > 0) {
-      const staffTopY = yForStep(TREBLE_LINES[TREBLE_LINES.length - 1] ?? 38);
-      const staffBottomY = yForStep(BASS_LINES[0] ?? 18);
+      const staffTopY = yForStep(
+        singleStaff === "bass" ? (BASS_LINES[BASS_LINES.length - 1] ?? 26) : (TREBLE_LINES[TREBLE_LINES.length - 1] ?? 38),
+      );
+      const staffBottomY = yForStep(
+        singleStaff === "treble" ? (TREBLE_LINES[0] ?? 30) : (BASS_LINES[0] ?? 18),
+      );
       const staffMidY = (staffTopY + staffBottomY) / 2;
       // Notehead size is figured from the staff space: a head in
       // a space fills that space, touching both lines around it.
@@ -3762,6 +3811,11 @@ export function GrandStaff({
       // the clamps below): no minimum-extension rule may
       // push a stem or beam into the other staff.
       const stemLimitY = (staff: StaffKind, stemDown: boolean): number => {
+        if (singleStaff) {
+          // No second staff: stems take their ordinary length
+          // past either outer line, bounded only by the frame.
+          return stemDown ? height - 7 : 7;
+        }
         const inward = stemLimitStep(staff, stemDown);
         if (inward != null) return yForStep(inward);
         return stemDown
@@ -4124,8 +4178,8 @@ export function GrandStaff({
       // accidental stands left of the head, the line stops
       // short of the sign instead of crossing it.
       g.strokeStyle = colors.text;
-      g.lineWidth = compact ? 1.12 : 1;
-      g.globalAlpha = compact ? 0.56 : 0.34;
+      g.lineWidth = compact ? Math.max(1.12, staffSpace * 0.075) : 1;
+      g.globalAlpha = compact ? 0.85 : 0.34;
       placed.forEach((p, index) => {
         if (p.x < clefColumn - rx * 3 || p.x > width + rx) return;
         const leftExtension = spelled.get(index)?.kind
@@ -4568,6 +4622,7 @@ export function GrandStaff({
     g.fillStyle = colors.text;
     g.globalAlpha = compact ? 1 : 0.45;
     const braceScaleX = glyphScale * 1.38;
+    if (!singleStaff) {
     const braceInset = staffSpace * 0.16;
     drawGlyph(
       MUSIC_GLYPHS.brace,
@@ -4578,22 +4633,30 @@ export function GrandStaff({
       false,
       { forceOutline: true, strokeUnits: 5 },
     );
+    }
     // Opening barline: one clear vertical through both staves,
     // from the treble's top line to the bass's bottom line, its
     // left edge meeting the brace and the staff lines' start.
+    // A single staff's barline spans just its five lines.
+    const openingTopY = singleStaff === "bass" ? yForStep(26) : trebleTopY;
+    const openingBottomY = singleStaff === "treble" ? trebleBottomY : bassBottomY;
     g.fillStyle = compact ? colors.text : colors.dim;
     g.globalAlpha = compact ? 1 : 0.55;
-    g.fillRect(30, trebleTopY, 2.8, bassBottomY - trebleTopY);
+    g.fillRect(30, openingTopY, 2.8, openingBottomY - openingTopY);
     g.fillStyle = colors.text;
     g.globalAlpha = compact ? 1 : 0.48;
     // Treble: 250 glyph units per staff space with the baseline a hair
     // below the bottom line puts the spiral around the G line.
-    drawGlyph(MUSIC_GLYPHS.trebleClef, 34, trebleBottomY + staffSpace * 0.08, glyphScale);
+    if (singleStaff !== "bass") {
+      drawGlyph(MUSIC_GLYPHS.trebleClef, 34, trebleBottomY + staffSpace * 0.08, glyphScale);
+    }
     // Bass: the dots' centers are 220 glyph units apart and their
     // midpoint is at glyph y=644.5; put the midpoint exactly on the
     // F line (step 24) with the dots flanking it in its two spaces.
-    const bassScale = glyphScale * 1.06;
-    drawGlyph(MUSIC_GLYPHS.bassClef, 34, yForStep(24) + 644.5 * bassScale, bassScale);
+    if (singleStaff !== "treble") {
+      const bassScale = glyphScale * 1.06;
+      drawGlyph(MUSIC_GLYPHS.bassClef, 34, yForStep(24) + 644.5 * bassScale, bassScale);
+    }
     g.globalAlpha = 1;
 
     if (
@@ -4641,7 +4704,7 @@ export function GrandStaff({
           );
         });
       };
-      for (const topStep of [38, 26]) {
+      for (const topStep of singleStaff === "treble" ? [38] : singleStaff === "bass" ? [26] : [38, 26]) {
         const topY = yForStep(topStep);
         // The written signature: 2/2 draws 2 over 2, not the
         // four quarter units its bar spans.
@@ -4835,7 +4898,7 @@ export function GrandStaff({
       g.strokeStyle = colors.surface;
       g.stroke();
     }
-  }, [active, compact, quantized, musicFontReady, staffGapSteps, pxPerUnit, stepRange, fitScale, fitToWidth]);
+  }, [active, compact, quantized, musicFontReady, staffGapSteps, singleStaff, pxPerUnit, stepRange, fitScale, fitToWidth]);
 
   useEffect(() => {
     const onResize = () => draw();

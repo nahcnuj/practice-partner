@@ -83,6 +83,13 @@ export interface QuantizedOverlay {
    * barline at the end. Later systems repeat the clefs only, as
    * engraved, and end with an ordinary barline.
    */
+  /**
+   * One staff only (a vocal melody): every note/rest sits on this
+   * staff, stem direction follows the note farthest from the
+   * middle line (no grand-staff C5 override), and stems are not
+   * stopped at the gap toward a second staff that is not drawn.
+   */
+  singleStaff?: StaffKind;
   showTimeSignature?: boolean;
   showTempoMark?: boolean;
   isFirstSystem?: boolean;
