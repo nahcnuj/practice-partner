@@ -71,6 +71,16 @@ before the change ships. This is a standing user instruction
 
 ## Auto-drive (conahcnuj)
 
+`.github/workflows/auto-drive.yml` is pinned to `conahcnuj/conahcnuj`
+release `v2026.12.17.1` (commit
+`e2600fca9ef147d9e70aa9412c3ba2398649e95f`).
+
+Both workflows are pinned to the same `conahcnuj/conahcnuj` release
+(`v2026.12.17.1`, commit `e2600fca9ef147d9e70aa9412c3ba2398649e95f`). When
+updating the pin, update the `uses:` in both
+`.github/workflows/auto-drive.yml` and `.github/workflows/auto-merge.yml`,
+and this note, together.
+
 Issue auto-drive is enabled via `.github/workflows/auto-drive.yml`
 (conahcnuj/conahcnuj reusable `issue-driver.yml`, environment `conahcnuj`).
 Owner-approved auto-merge is enabled via `.github/workflows/auto-merge.yml`
