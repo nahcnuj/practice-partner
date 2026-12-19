@@ -72,6 +72,13 @@ export interface PreviousPractice {
   sameSong: boolean;
 }
 
+/** A phrase the player chose to practice (not a whole-song run). */
+export interface TargetPhrase {
+  label: string;
+  startBar: number;
+  endBar: number;
+}
+
 export interface Feedback {
   heard: string;
   nextStep: string;
@@ -183,6 +190,7 @@ export function describeForCoach(
   f: CoachingFeatures,
   previous: PreviousPractice | null,
   midPractice = false,
+  targetPhrase: TargetPhrase | null = null,
 ): string {
   const shape = interpretPracticeShape(f);
   const lines: (string | null)[] = [
@@ -190,8 +198,12 @@ export function describeForCoach(
       ? `曲名（ユーザーが入力した題名。この名前で呼ぶこと）: 「${memo}」`
       : `曲名: 入力なし`,
     `楽器・形態: ${MODE_LABEL[mode]}`,
-    `練習の形（長さと最長連続演奏からの読み取り。これが声かけの中心）: ${shape.label}`,
-    `演奏時間: ${durationWords(f.durationSec)}（最長連続 ${durationWords(f.longestStretchSec)}）`,
+    targetPhrase
+      ? `練習のねらい: 今回は曲全体の通しではなく、「${targetPhrase.label}」（第${targetPhrase.startBar}〜${targetPhrase.endBar}小節あたり）のフレーズを抜き出して練習したテイク。このフレーズに絞った練習として読むこと。通しで弾いた/弾けたとは言わないこと。`
+      : `練習の形（長さと最長連続演奏からの読み取り。これが声かけの中心）: ${shape.label}`,
+    targetPhrase
+      ? `演奏時間: ${durationWords(f.durationSec)}（このフレーズ練習テイクの長さ。最長連続 ${durationWords(f.longestStretchSec)}）`
+      : `演奏時間: ${durationWords(f.durationSec)}（最長連続 ${durationWords(f.longestStretchSec)}）`,
   ];
   if (previous?.sameSong && memo) {
     const prevShape = interpretPracticeShape(previous);
@@ -298,6 +310,7 @@ export function buildCoachPrompt(
   f: CoachingFeatures,
   previous: PreviousPractice | null,
   midPractice = false,
+  targetPhrase: TargetPhrase | null = null,
 ): string {
   const voiceNote =
     mode === "voice"
@@ -309,9 +322,12 @@ export function buildCoachPrompt(
   const titleNote = memo
     ? `- 曲名「${memo}」が分かっているので、heard の最初でその名前で呼ぶこと（例:「${memo}、通しで弾けたね」）。「曲名・メモ」のような言い方をしない。`
     : `- 曲名は入力されていないので、名前を推測して呼ばないこと。`;
+  const phraseNote = targetPhrase
+    ? `\n\n今回はフレーズ練習のテイクです（対象: 「${targetPhrase.label}」、第${targetPhrase.startBar}〜${targetPhrase.endBar}小節あたり）。通し演奏としては扱わないこと。heard はこのフレーズを練習したことから入り、nextStep は「同じフレーズをもう一度どう繰り返すか」か「前後をどうつなげるか」のどちらか具体的に1つ提案すること（通しに戻すだけで終わらせない）。`
+    : "";
   return `あなたは音楽練習に付き合う、隣で聴いている練習相手です。演奏そのものではなく、端末が音から読み取った要約だけが渡されます。
 
-${describeForCoach(mode, memo, f, previous, midPractice)}${voiceNote}${midNote}
+${describeForCoach(mode, memo, f, previous, midPractice, targetPhrase)}${voiceNote}${midNote}${phraseNote}
 
 この要約をもとに、演奏を聴いたうえでの声かけを日本語で作ってください。
 ${titleNote}
@@ -341,13 +357,21 @@ export function fallbackFeedback(
   f: CoachingFeatures,
   previous: PreviousPractice | null = null,
   midPractice = false,
+  targetPhrase: TargetPhrase | null = null,
 ): Feedback {
   const shape = interpretPracticeShape(f);
   const title = memo ? `「${memo}」` : null;
   const verb = mode === "voice" ? "歌えた" : "弾けた";
   const heardParts: string[] = [];
 
-  if (shape.kind === "through") {
+  if (targetPhrase) {
+    const range = `第${targetPhrase.startBar}〜${targetPhrase.endBar}小節あたり`;
+    heardParts.push(
+      title
+        ? `${title}の${targetPhrase.label}（${range}）を、フレーズとして取り出して練習してたね。${durationWords(f.durationSec)}、この部分に絞って確かめてたよ。`
+        : `${targetPhrase.label}（${range}）を、フレーズとして取り出して練習してたね。${durationWords(f.durationSec)}、この部分に絞って確かめてたよ。`,
+    );
+  } else if (shape.kind === "through") {
     heardParts.push(
       title
         ? `${title}、通しで${verb}ね。${durationWords(f.durationSec)}、曲の形のまま最後まで行ってたよ。`
@@ -412,7 +436,16 @@ export function fallbackFeedback(
   }
 
   let nextStep: string;
-  if (mode === "voice") {
+  if (targetPhrase) {
+    const range = `第${targetPhrase.startBar}〜${targetPhrase.endBar}小節`;
+    if (mode === "voice") {
+      nextStep = `次は${range}の${targetPhrase.label}を、息の流れを一定にしてゆっくり2回繰り返してみようか。2回とも同じ楽さで出せたら、その前後の1小節を足してつなげてみて。`;
+    } else if (mode === "piano") {
+      nextStep = `次は${range}の${targetPhrase.label}を、ゆっくり3回繰り返してみようか。3回つながったら、片手ずつ1回ずつ確かめてから両手に戻し、その前後をつなげてみて。`;
+    } else {
+      nextStep = `次は${range}の${targetPhrase.label}を、テンポを落としてゆっくり3回繰り返してみようか。つながったら、その前後を少し広げてつなげてみて。`;
+    }
+  } else if (mode === "voice") {
     if (shape.kind === "through") {
       nextStep =
         "次は通しの中で息が浅くなったと感じたフレーズだけ取り出して、母音を「あ」だけにしてゆっくり2回、そのあと歌詞に戻して前後をつなげてみようか。";
@@ -478,6 +511,8 @@ export function fallbackFeedback(
     nextStep,
     closing: midPractice
       ? "そのまま続けて大丈夫。聴き続けてるよ。"
-      : "今日はここまででも十分。気が向いたら、もう一回だけ聴かせて。",
+      : targetPhrase
+        ? "このフレーズ、ここまでで十分。気が向いたらもう一回だけ同じところを聴かせて。"
+        : "今日はここまででも十分。気が向いたら、もう一回だけ聴かせて。",
   };
 }

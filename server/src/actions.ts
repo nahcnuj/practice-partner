@@ -191,6 +191,7 @@ async function coach(
   f: Features,
   previous: PreviousPractice | null,
   midPractice = false,
+  targetPhrase: { label: string; startBar: number; endBar: number } | null = null,
 ): Promise<Feedback> {
   // Count the notation's measures from the same notes/tempo/meter
   // the score is written from, and hand them to the words, so a
@@ -206,14 +207,14 @@ async function coach(
   };
   try {
     return await ctx.inference.complete(
-      buildCoachPrompt(mode, memo, withMeasures, previous, midPractice),
+      buildCoachPrompt(mode, memo, withMeasures, previous, midPractice, targetPhrase),
       {
         schema: feedbackSchema,
         timeout_secs: 60,
       },
     );
   } catch {
-    return fallbackFeedback(mode, memo, withMeasures, previous, midPractice);
+    return fallbackFeedback(mode, memo, withMeasures, previous, midPractice, targetPhrase);
   }
 }
 
@@ -705,6 +706,17 @@ export const Actions = {
       mode: modeSchema,
       memo: z.string().trim().max(120).nullable().default(null),
       features: featuresSchema,
+      // When the run was a take of a chosen phrase, the words
+      // should read that phrase (its label and bars), not the
+      // whole-song shape.
+      targetPhrase: z
+        .object({
+          label: z.string().trim().max(80),
+          startBar: z.number().int().min(1).max(10000),
+          endBar: z.number().int().min(1).max(10000),
+        })
+        .nullable()
+        .default(null),
     }),
     response: z.object({
       feedback: feedbackSchema,
@@ -745,7 +757,7 @@ export const Actions = {
         args.features,
         await songMeterCorrection(ctx, memo),
       );
-      const feedback = await coach(ctx, args.mode, memo, features, previous);
+      const feedback = await coach(ctx, args.mode, memo, features, previous, false, args.targetPhrase);
 
       if (args.source === "demo") {
         return {

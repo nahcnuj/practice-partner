@@ -481,6 +481,8 @@ export function App() {
   modeRef.current = mode;
   const memoRef = useRef(memo);
   memoRef.current = memo;
+  const targetPhraseRef = useRef<PhraseSuggestion | null>(targetPhrase);
+  targetPhraseRef.current = targetPhrase;
 
   // Upload the finished recording, linked to its session when
   // one was saved. Kept in a ref until it succeeds so a failed
@@ -553,6 +555,13 @@ export function App() {
         mode: modeRef.current,
         memo: memoRef.current.trim() ? memoRef.current.trim() : null,
         features: args.features,
+        targetPhrase: targetPhraseRef.current
+          ? {
+              label: targetPhraseRef.current.label,
+              startBar: targetPhraseRef.current.startBar,
+              endBar: targetPhraseRef.current.endBar,
+            }
+          : null,
       }),
     onSuccess: (data, args) => {
       setResult({
@@ -1427,7 +1436,7 @@ export function App() {
                   caption={staffCaption}
                 />
               ) : targetPhrase && phase !== "feedback" ? (
-                <div className="relative flex w-full max-w-[720px] shrink justify-center">
+                <div className="relative flex w-full max-w-[720px] shrink flex-col items-center">
                   <PhraseSystems
                     quantized={targetQuantized}
                     heightPx={PHRASE_PRACTICE_SYSTEM_HEIGHT_PX}
@@ -1435,6 +1444,37 @@ export function App() {
                       summary: `${targetPhrase.label}（想像したフレーズ。ゆっくりでいいよ）${targetPhrase.imaginedNotes > 0 ? "。下の譜表の頭の音は想像で足した目安だよ" : ""}`,
                     }}
                   />
+                  {/* The model score above stays as it was; while a
+                      take runs, the live pitch flow gets its own strip
+                      underneath — exactly the flow rendering ordinary
+                      practice uses. Only during a take, so the idle /
+                      error layout (and its ad slot) is untouched. Kept
+                      at a definite height (not flex-1): a flex item
+                      with no definite parent height collapses its
+                      canvas to the note-label row. It shrinks before
+                      the score when the screen is short. */}
+                  {(phase === "requesting" || phase === "listening" || phase === "thinking") && (
+                    <div className="flex h-[clamp(160px,26dvh,240px)] w-full shrink justify-center">
+                      <GrandStaff
+                        staffGapSteps={0}
+                        live={barLive}
+                        active={phase === "listening"}
+                        compact={false}
+                        quantized={null}
+                        caption={null}
+                        noteLabel={phase === "listening" ? (live?.noteLabel ?? null) : null}
+                        placeholder={
+                          phase === "listening"
+                            ? mode === "voice"
+                              ? "声を出すと、音の高さが流れていくよ"
+                              : "弾き始めると、音の高さが流れていくよ"
+                            : phase === "requesting"
+                              ? "準備してるよ…"
+                              : null
+                        }
+                      />
+                    </div>
+                  )}
                   {barOverlay}
                   {targetPhrase && phase === "idle" && !notice && (
                     <div className="absolute inset-x-3 bottom-10 flex justify-center">
