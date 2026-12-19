@@ -1,0 +1,28 @@
+name: Owner-approved auto-merge
+
+# Wiring to conahcnuj's reusable owner-approved-auto-merge workflow
+# (template: .github/workflow-templates/auto-merge.yml in
+# conahcnuj/conahcnuj). No App secrets are needed (merging uses the
+# repository's GITHUB_TOKEN); "Allow auto-merge" must be enabled in
+# Settings -> General -> Pull Requests.
+#
+# Pinned to conahcnuj/conahcnuj release v2026.12.17.1, same as
+# auto-drive.yml. Bump the SHA to receive fixes.
+
+on:
+  pull_request_review:
+    types: [submitted]
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+jobs:
+  enable:
+    uses: conahcnuj/conahcnuj/.github/workflows/owner-approved-auto-merge.yml@e2600fca9ef147d9e70aa9412c3ba2398649e95f # v2026.12.17.1
+    with:
+      repository: ${{ github.repository }}
+      pr-number: ${{ github.event.pull_request.number }}
+      head-sha: ${{ github.event.pull_request.head.sha }}
+      merge-method: squash

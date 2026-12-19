@@ -83,6 +83,13 @@ export interface QuantizedOverlay {
    * barline at the end. Later systems repeat the clefs only, as
    * engraved, and end with an ordinary barline.
    */
+  /**
+   * One staff only (a vocal melody): every note/rest sits on this
+   * staff, stem direction follows the note farthest from the
+   * middle line (no grand-staff C5 override), and stems are not
+   * stopped at the gap toward a second staff that is not drawn.
+   */
+  singleStaff?: StaffKind;
   showTimeSignature?: boolean;
   showTempoMark?: boolean;
   isFirstSystem?: boolean;
@@ -97,20 +104,23 @@ export interface QuantizedOverlay {
 // The feedback score's standard size, phone-first (user,
 // 2026-12-13, on a real phone: at the earlier two-bars-across
 // size the score felt too large and only a couple of bars were
-// visible): a bar of nothing but quarter notes in 4/4 is sized
-// so that about two and a half such bars fit the width of a
-// portrait (縦長) phone, past the clef and time signature. That
-// is the reference scale for the whole score — a bar with finer
-// notes still takes the wider spacing its contents need (see
-// scoreLayout in GrandStaff.tsx), it just does so at this same
-// px-per-unit, and a longer score scrolls sideways instead of
-// shrinking. The staff height shrinks with it (GrandStaff's
-// compact card), so noteheads keep their proportion to the
-// spacing instead of crowding. The scale follows the viewport
-// width only within a band: never so small that a narrow phone
-// loses readable noteheads, and never so large that a landscape
-// or desktop width blows a quarter-note bar up — there, more
-// bars simply fit, at the same engraved size.
+// visible; 2026-12-17, after the phrase systems shrank: the
+// result score was still large): a bar of nothing but quarter
+// notes in 4/4 is sized so that about three and a half such
+// bars fit the width of a portrait (縦長) phone, past the clef
+// and time signature — roughly a fifth smaller than the
+// 2.85-bars scale it replaces. That is the reference scale
+// for the whole score — a bar with finer notes still takes
+// the wider spacing its contents need (see scoreLayout in
+// GrandStaff.tsx), it just does so at this same px-per-unit,
+// and a longer score scrolls sideways instead of shrinking.
+// The staff height shrinks with it (GrandStaff's compact
+// card), so noteheads keep their proportion to the spacing
+// instead of crowding. The scale follows the viewport width
+// only within a band: never so small that a narrow phone
+// loses readable noteheads, and never so large that a
+// landscape or desktop width blows a quarter-note bar up —
+// there, more bars simply fit, at the same engraved size.
 export const QUARTER_ONLY_BAR_UNITS = 3.22; // 4 beats × 0.78 units + 0.1 trail pad
 
 // Ideal horizontal spacing by written value (user, 2026-12-13,
@@ -139,14 +149,14 @@ export function idealSpacingUnits(durBeats: number): number {
   );
 }
 const SCORE_CLEF_RESERVE_PX = 124; // brace + clefs + time signature + first-note inset
-const SCORE_PX_PER_UNIT_MIN = 27;
-const SCORE_PX_PER_UNIT_MAX = 35;
+const SCORE_PX_PER_UNIT_MIN = 19;
+const SCORE_PX_PER_UNIT_MAX = 25;
 export function scorePxPerUnit(viewportW: number): number {
   const usableW = (viewportW > 0 ? viewportW : 350) - SCORE_CLEF_RESERVE_PX;
-  const twoAndHalfQuarterBars = usableW / (2.5 * QUARTER_ONLY_BAR_UNITS);
+  const threeAndHalfQuarterBars = usableW / (3.55 * QUARTER_ONLY_BAR_UNITS);
   return Math.min(
     SCORE_PX_PER_UNIT_MAX,
-    Math.max(SCORE_PX_PER_UNIT_MIN, twoAndHalfQuarterBars),
+    Math.max(SCORE_PX_PER_UNIT_MIN, threeAndHalfQuarterBars),
   );
 }
 
@@ -723,6 +733,202 @@ export function scoreBarBoundaries(quantized: QuantizedOverlay): number[] {
 }
 
 /**
+ * Density budget for one imagined-phrase system (段), in the
+ * same spacing units scoreLayout figures in GrandStaff.tsx.
+ * Two ordinary quarter-note bars ask for about 6.6 units and
+ * share one system comfortably at the 144px phrase height;
+ * two bars of continuous eighths ask for about 16 and would
+ * shrink below a readable staff space if forced into one
+ * row, so they wrap. The budget sits between those: wrapping
+ * is for density, not a fixed one-bar-per-row rule (user,
+ * 2026-12-17: 「たった2小節で2段になるのはどうかな…」).
+ */
+export const PHRASE_SYSTEM_MAX_UNITS = 12;
+
+/**
+ * Estimated spacing units a beat range asks for, mirroring
+ * scoreLayout's base spacing (engraving-ratio widths, head
+ * clearance below a quarter) without its ink-extent detail:
+ * enough to tell a sparse two-bar phrase from a dense one.
+ * Chord columns past two heads per staff and black-key
+ * columns (which usually carry a sign) ask for a little
+ * extra, as they do in the real layout.
+ */
+export function phraseRangeUnits(
+  quantized: QuantizedOverlay,
+  startBeat: number,
+  endBeat: number,
+): number {
+  const notes = quantized.notes.filter(
+    (note) => note.beatPos >= startBeat - 1e-6 && note.beatPos < endBeat - 1e-6,
+  );
+  const rests = quantized.rests.filter(
+    (rest) => rest.beatPos >= startBeat - 1e-6 && rest.beatPos < endBeat - 1e-6,
+  );
+  const columns = [
+    ...new Set([
+      startBeat,
+      ...notes.map((note) => note.beatPos),
+      ...rests.map((rest) => rest.beatPos),
+      endBeat,
+    ]),
+  ].sort((a, b) => a - b);
+  let units = 0;
+  for (let i = 0; i < columns.length - 1; i++) {
+    const from = columns[i] ?? startBeat;
+    const to = columns[i + 1] ?? endBeat;
+    const gap = to - from;
+    if (gap <= 1e-6) continue;
+    const prevNotes = notes.filter((note) => Math.abs(note.beatPos - from) <= 1e-6);
+    const prevRests = rests.filter((rest) => Math.abs(rest.beatPos - from) <= 1e-6);
+    let spacing: number;
+    if (prevRests.some((rest) => rest.wholeBar)) {
+      spacing = 0.34;
+    } else if (gap <= 0.25 + 1e-6) {
+      spacing = 0.86;
+    } else if (gap <= 0.5 + 1e-6) {
+      spacing = 0.98;
+    } else if (gap < 1 - 1e-6) {
+      spacing = 1.02;
+    } else {
+      const longest = Math.max(
+        0,
+        ...prevNotes.map((note) => note.durBeats),
+        ...prevRests.map((rest) => rest.durBeats),
+      );
+      spacing =
+        longest > gap + 1e-6
+          ? (idealSpacingUnits(longest) / longest) * gap
+          : idealSpacingUnits(gap);
+    }
+    // Dense chords and likely signs widen their column, as in
+    // scoreLayout's denseExtra / accidental reserves.
+    for (const staff of ["treble", "bass"] as const) {
+      const heads = prevNotes.filter((note) => note.staff === staff).length;
+      spacing += Math.max(0, heads - 2) * 0.16;
+    }
+    if (
+      prevNotes.some((note) =>
+        [1, 3, 6, 8, 10].includes(((note.midi % 12) + 12) % 12),
+      )
+    ) {
+      spacing += 0.25;
+    }
+    if (
+      prevNotes.some(
+        (note) => note.durBeats === 0.75 || note.durBeats === 1.5 || note.durBeats === 3,
+      ) &&
+      gap <= 0.75 + 1e-6
+    ) {
+      spacing = Math.max(spacing, 1.12);
+    }
+    units += Math.max(0.34, spacing);
+  }
+  // A played bar never collapses below the layout's minimum
+  // bar width, and every bar keeps a little trailing room
+  // before its barline.
+  return Math.max(units, 0.6 * (endBeat - startBeat)) + 0.16;
+}
+
+/**
+ * Bar ranges for the imagined-phrase staff (user, 2026-12-17:
+ * 「フレーズの提示では段組みよろしく」, then on seeing a
+ * two-bar phrase take two rows: 「たった2小節で2段になるのは
+ * どうかな…」): density-adaptive wrapping. Bars pack into a
+ * system while their combined spacing stays within
+ * PHRASE_SYSTEM_MAX_UNITS, so an ordinary two-bar phrase is
+ * one row at the 144px phrase height and only a dense or
+ * long phrase wraps onto further 段. A pickup packs with the
+ * first complete bar, as engraved. When wrapping is needed
+ * the bars split as evenly as their densities allow, never
+ * leaving a lone sparse bar under a packed row. The result
+ * score does NOT use this — it stays one horizontally
+ * scrolling staff per take.
+ */
+export function phraseSystemRanges(
+  quantized: QuantizedOverlay,
+  maxUnits: number = PHRASE_SYSTEM_MAX_UNITS,
+): { startBeat: number; endBeat: number }[] {
+  const boundaries = scoreBarBoundaries(quantized);
+  // Indivisible segments: one complete bar each, with a
+  // pickup merged into the first complete bar's segment.
+  const segments: { startBeat: number; endBeat: number; units: number }[] = [];
+  for (let i = 0; i < boundaries.length - 1; i++) {
+    const startBeat = boundaries[i] ?? 0;
+    let endBeat = boundaries[i + 1] ?? quantized.endBeat;
+    if (i === 0 && quantized.firstDownbeatBeat > 1e-6 && boundaries.length > 2) {
+      endBeat = boundaries[2] ?? endBeat;
+      i++;
+    }
+    segments.push({
+      startBeat,
+      endBeat,
+      units: phraseRangeUnits(quantized, startBeat, endBeat),
+    });
+  }
+  if (segments.length === 0) {
+    return [{ startBeat: 0, endBeat: quantized.endBeat }];
+  }
+  const totalUnits = segments.reduce((sum, segment) => sum + segment.units, 0);
+  const systemCount = Math.min(
+    segments.length,
+    Math.max(1, Math.ceil(totalUnits / Math.max(1, maxUnits))),
+  );
+  if (systemCount === 1) {
+    return [
+      {
+        startBeat: segments[0]?.startBeat ?? 0,
+        endBeat: segments[segments.length - 1]?.endBeat ?? quantized.endBeat,
+      },
+    ];
+  }
+  // Partition into systemCount contiguous groups minimizing
+  // the widest group's units (a tiny DP; a phrase has a
+  // handful of bars), so the rows balance instead of packing
+  // the first row and stranding the rest.
+  const prefix = [0];
+  for (const segment of segments) {
+    prefix.push((prefix[prefix.length - 1] ?? 0) + segment.units);
+  }
+  const groupUnits = (from: number, to: number) =>
+    (prefix[to] ?? 0) - (prefix[from] ?? 0);
+  // best[k][i]: widest group when the first i segments form
+  // k systems; cut[k][i]: where the last of those starts.
+  const best: number[][] = Array.from({ length: systemCount + 1 }, () =>
+    Array.from({ length: segments.length + 1 }, () => Number.POSITIVE_INFINITY),
+  );
+  const cut: number[][] = Array.from({ length: systemCount + 1 }, () =>
+    Array.from({ length: segments.length + 1 }, () => 0),
+  );
+  const bestZero = best[0];
+  if (bestZero) bestZero[0] = 0;
+  for (let k = 1; k <= systemCount; k++) {
+    for (let i = k; i <= segments.length; i++) {
+      for (let j = k - 1; j < i; j++) {
+        const widest = Math.max(best[k - 1]?.[j] ?? Number.POSITIVE_INFINITY, groupUnits(j, i));
+        if (widest < (best[k]?.[i] ?? Number.POSITIVE_INFINITY)) {
+          const bestRow = best[k];
+          if (bestRow) bestRow[i] = widest;
+          const cutRow = cut[k];
+          if (cutRow) cutRow[i] = j;
+        }
+      }
+    }
+  }
+  const ranges: { startBeat: number; endBeat: number }[] = [];
+  let end = segments.length;
+  for (let k = systemCount; k >= 1; k--) {
+    const start = cut[k]?.[end] ?? 0;
+    ranges.unshift({
+      startBeat: segments[start]?.startBeat ?? 0,
+      endBeat: segments[end - 1]?.endBeat ?? quantized.endBeat,
+    });
+    end = start;
+  }
+  return ranges;
+}
+
+/**
  * One system of the wrapped score: the notes and rests starting
  * in [startBeat, endBeat), re-anchored so the system starts at
  * beat 0. Bar numbers keep their original counting through
@@ -777,8 +983,14 @@ export function sliceQuantizedSystem(
     // A retake take (bar numbers offset from 1) does not repeat
     // the tempo mark: it was shown on the first take, and over
     // the returned-to bar it collides with the first bar's
-    // number pill and the high notes there.
-    showTempoMark: options.isFirst && quantized.barNumberOffset === 0,
+    // number and the high notes there. A caller that already
+    // suppressed the mark (the imagined phrase: partial
+    // practice starts slow, no tempo to chase) stays
+    // suppressed on every system.
+    showTempoMark:
+      quantized.showTempoMark !== false &&
+      options.isFirst &&
+      quantized.barNumberOffset === 0,
     isFirstSystem: options.isFirst,
     isFinalSystem: options.isLast,
   };

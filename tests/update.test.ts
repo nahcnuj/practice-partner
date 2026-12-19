@@ -25,6 +25,10 @@ import {
   type UpdateRequestAttempt,
   type UpdateRequestStore,
 } from "../server/src/update";
+import {
+  msUntilNextDailyCheck,
+  shouldRunUpdateCheck,
+} from "../server/src/updateCheck";
 import { APP_VERSION } from "../server/src/version";
 
 describe("version comparison", () => {
@@ -103,6 +107,57 @@ describe("update decision", () => {
     expect(decideUpdate({ ...base, latestVersion: "1.1.0" })).toBe("none");
     expect(decideUpdate({ ...base, latestVersion: "1.0.0" })).toBe("none");
     expect(decideUpdate({ ...base, latestVersion: null })).toBe("none");
+  });
+});
+
+describe("update check timing", () => {
+  const now = Date.parse("2026-12-17T18:38:00+09:00");
+
+  test("an open, manual, or morning check always looks", () => {
+    expect(
+      shouldRunUpdateCheck({
+        force: true,
+        lastCheckedAt: new Date(now - 60_000).toISOString(),
+        nowMs: now,
+      }),
+    ).toBe(true);
+    expect(shouldRunUpdateCheck({ force: false, lastCheckedAt: null, nowMs: now })).toBe(true);
+  });
+
+  test("a fresh non-forced check is skipped", () => {
+    expect(
+      shouldRunUpdateCheck({
+        force: false,
+        lastCheckedAt: new Date(now - 60 * 60 * 1000).toISOString(),
+        nowMs: now,
+      }),
+    ).toBe(false);
+  });
+
+  test("a stale check and a failed check both look again", () => {
+    expect(
+      shouldRunUpdateCheck({
+        force: false,
+        lastCheckedAt: new Date(now - 7 * 60 * 60 * 1000).toISOString(),
+        nowMs: now,
+      }),
+    ).toBe(true);
+    expect(
+      shouldRunUpdateCheck({
+        force: false,
+        lastCheckedAt: new Date(now - 60 * 1000).toISOString(),
+        checkError: "確認できなかった（通信エラー）",
+        nowMs: now,
+      }),
+    ).toBe(true);
+  });
+
+  test("the next morning check is local 9:00", () => {
+    const morning = new Date(2026, 11, 17, 9, 0, 0);
+    expect(msUntilNextDailyCheck(new Date(2026, 11, 17, 8, 30))).toBe(30 * 60 * 1000);
+    // At 9:00 exactly the next one is tomorrow; the open check
+    // covers the current morning.
+    expect(msUntilNextDailyCheck(morning)).toBe(24 * 60 * 60 * 1000);
   });
 });
 
