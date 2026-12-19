@@ -87,6 +87,20 @@ describe("static core", () => {
     expect(listed.songs[0]?.count).toBe(1);
   });
 
+  test("phrase take is read as phrase practice, not a through-play", () => {
+    const state = emptyStaticState();
+    const result = finishSession(state, {
+      source: "mic",
+      mode: "piano",
+      memo: "小さな世界",
+      features: features(),
+      targetPhrase: { label: "山のフレーズ", startBar: 3, endBar: 4 },
+    });
+    expect(result.feedback.heard).toContain("山のフレーズ");
+    expect(result.feedback.heard).toContain("第3〜4小節");
+    expect(result.feedback.nextStep).toContain("山のフレーズ");
+  });
+
   test("taught meter is remembered and applied to later sessions", () => {
     const state = emptyStaticState();
     const saved = finishSession(state, {

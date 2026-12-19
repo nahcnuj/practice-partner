@@ -383,6 +383,15 @@ export function suggestPhrase(
     opening: `${place}から、まずこの流れを手に馴染ませよう。`,
   };
 
+  const hasTreble = phraseNotes.some((n) => n.midi >= 60);
+  const hasBass = phraseNotes.some((n) => n.midi < 60);
+  const bothHands = mode === "piano" && hasTreble && hasBass;
+  const howToPractice = bothHands
+    ? "両手が合わないときは、動きの多い方の手だけで短くループして、もう一方の手は1音ずつ足して合わせてみよう。合ったら少しずつつなげよう。"
+    : mode === "piano"
+      ? "まずはゆっくり、片手ずつでもいいから3回くらい繰り返してみよう。"
+      : "まずはゆっくり、3回くらい繰り返してみよう。";
+
   return {
     features: {
       ...features,
@@ -401,7 +410,7 @@ export function suggestPhrase(
     endBar,
     reason: best.reason,
     title: "ここのフレーズを練習してみよう",
-    prompt: `${reasonText[best.reason]} 正解の楽譜は分からないから、弾きたかった形を想像して書いたよ。違っていたら、あなたの音を優先してね。まずはゆっくり、片手ずつでもいいから3回くらい繰り返してみよう。`,
+    prompt: `${reasonText[best.reason]} 正解の楽譜は分からないから、弾きたかった形を想像して書いたよ。違っていたら、あなたの音を優先してね。${howToPractice}`,
     label: `${place}のフレーズ`,
     imaginedNotes,
   };

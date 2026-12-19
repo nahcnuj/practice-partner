@@ -39,6 +39,7 @@ import {
   type UpdateRequestStore,
 } from "./update";
 import { APP_VERSION, UPDATE_MANIFEST_URL } from "./version";
+import { shouldRunUpdateCheck } from "./updateCheck";
 
 const modeSchema = z.enum(["piano", "band", "voice", "other"]);
 
@@ -190,6 +191,7 @@ async function coach(
   f: Features,
   previous: PreviousPractice | null,
   midPractice = false,
+  targetPhrase: { label: string; startBar: number; endBar: number } | null = null,
 ): Promise<Feedback> {
   // Count the notation's measures from the same notes/tempo/meter
   // the score is written from, and hand them to the words, so a
@@ -205,14 +207,14 @@ async function coach(
   };
   try {
     return await ctx.inference.complete(
-      buildCoachPrompt(mode, memo, withMeasures, previous, midPractice),
+      buildCoachPrompt(mode, memo, withMeasures, previous, midPractice, targetPhrase),
       {
         schema: feedbackSchema,
         timeout_secs: 60,
       },
     );
   } catch {
-    return fallbackFeedback(mode, memo, withMeasures, previous, midPractice);
+    return fallbackFeedback(mode, memo, withMeasures, previous, midPractice, targetPhrase);
   }
 }
 
@@ -338,17 +340,16 @@ function shareStore(ctx: Ctx): ShareStore {
 
 // --- Auto-update (update.ts) ------------------------------------
 //
-// The Space checks version.json in the distribution repository
-// (on open, throttled to once per CHECK_INTERVAL_MS, and daily
-// from a scheduled checkForUpdate so it notices even when never
-// opened). A newer version shows a banner; with auto-update on
-// (the default) the update is requested from the side chat
-// without a tap, otherwise the side chat is told once and the
-// banner button requests it. The update itself is performed by
-// the Muse in the side chat following the repository README —
-// a Space cannot rewrite its own source.
-
-const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+// The Space checks version.json in the distribution repository.
+// The client forces a check on open and again each morning around
+// 9:00 (and when a closed Space wakes up); a non-forced caller is
+// throttled to once per interval by shouldRunUpdateCheck. A newer
+// version shows a banner; with auto-update on (the default) the
+// update is requested from the side chat without a tap, otherwise
+// the side chat is told once and the banner button requests it.
+// The update itself is performed by the Muse in the side chat
+// following the repository README — a Space cannot rewrite its
+// own source.
 
 const updateStateShape = z.object({
   currentVersion: z.string(),
@@ -494,9 +495,11 @@ async function runUpdateCheck(ctx: Ctx, force: boolean): Promise<UpdateState> {
   const settings = await readSettings(ctx);
   const lastCheckedAt = settings.get("update.lastCheckedAt");
   if (
-    !force &&
-    lastCheckedAt &&
-    Date.now() - Date.parse(lastCheckedAt) < UPDATE_CHECK_INTERVAL_MS
+    !shouldRunUpdateCheck({
+      force,
+      lastCheckedAt,
+      checkError: settings.get("update.checkError") ?? null,
+    })
   ) {
     return buildUpdateState(ctx);
   }
@@ -703,6 +706,17 @@ export const Actions = {
       mode: modeSchema,
       memo: z.string().trim().max(120).nullable().default(null),
       features: featuresSchema,
+      // When the run was a take of a chosen phrase, the words
+      // should read that phrase (its label and bars), not the
+      // whole-song shape.
+      targetPhrase: z
+        .object({
+          label: z.string().trim().max(80),
+          startBar: z.number().int().min(1).max(10000),
+          endBar: z.number().int().min(1).max(10000),
+        })
+        .nullable()
+        .default(null),
     }),
     response: z.object({
       feedback: feedbackSchema,
@@ -743,7 +757,7 @@ export const Actions = {
         args.features,
         await songMeterCorrection(ctx, memo),
       );
-      const feedback = await coach(ctx, args.mode, memo, features, previous);
+      const feedback = await coach(ctx, args.mode, memo, features, previous, false, args.targetPhrase);
 
       if (args.source === "demo") {
         return {

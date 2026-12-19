@@ -39,6 +39,8 @@ import {
 import { suggestPhrase, type PhraseSuggestion } from "./phrase";
 import { analyzeRecordingUrl, type ReplayResult } from "./replay";
 import { summarizeMeasures } from "../../server/src/measures";
+import { msUntilNextDailyCheck, shouldRunUpdateCheck } from "../../server/src/updateCheck";
+import { APP_VERSION } from "../../server/src/version";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -314,17 +316,66 @@ export function App() {
     queryKey: ["recordings"],
     queryFn: () => api.listRecordings({ limit: 50 }),
   });
-  // Update check on open; the server throttles the actual fetch
-  // and a daily schedule checks even when the Space stays closed.
+  // The display state is fetched independently of the check: a
+  // failed or slow check must never hide the installed version or
+  // an update we already heard about. Every fetch of this query
+  // forces a fresh look; the wake/morning scheduler below
+  // invalidates it when it is time to look again.
   const updateQuery = useQuery({
     queryKey: ["update"],
     // The static (GitHub Pages) build has no Muse to request an
     // update from; reloading the page is the update there.
     enabled: !isStaticBuild,
-    queryFn: () => api.checkForUpdate({ force: false }),
-    staleTime: 60 * 60 * 1000,
+    queryFn: async () => {
+      try {
+        return await api.checkForUpdate({ force: true });
+      } catch {
+        // Keep the last known version and any announced update on
+        // screen even when the check itself cannot run.
+        return api.getUpdateState({});
+      }
+    },
+    staleTime: 60 * 1000,
     retry: false,
   });
+  const displayVersion = updateQuery.data?.state.currentVersion ?? APP_VERSION;
+
+  // A Space is often opened once and left in a tab. Alongside the
+  // forced check on open, look again when it wakes from a
+  // background tab and at 9:00 local time each day. If it was
+  // closed at 9:00, the forced check on the next open catches up.
+  useEffect(() => {
+    if (isStaticBuild) return;
+    const refresh = () => void queryClient.invalidateQueries({ queryKey: ["update"] });
+    const onWake = () => {
+      if (document.visibilityState !== "visible") return;
+      const cached = queryClient.getQueryData<{ state: UpdateState }>(["update"])?.state;
+      if (
+        shouldRunUpdateCheck({
+          force: false,
+          lastCheckedAt: cached?.lastCheckedAt ?? null,
+          checkError: cached?.checkError ?? null,
+        })
+      ) {
+        refresh();
+      }
+    };
+    let timer = 0;
+    const scheduleNextMorning = () => {
+      timer = window.setTimeout(() => {
+        void queryClient.invalidateQueries({ queryKey: ["update"] });
+        scheduleNextMorning();
+      }, msUntilNextDailyCheck(new Date()));
+    };
+    scheduleNextMorning();
+    window.addEventListener("focus", onWake);
+    document.addEventListener("visibilitychange", onWake);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", onWake);
+      document.removeEventListener("visibilitychange", onWake);
+    };
+  }, [queryClient]);
   const recordings = recordingsQuery.data?.recordings ?? [];
   const sessions = sessionsQuery.data?.sessions ?? [];
   const songs = sessionsQuery.data?.songs ?? [];
@@ -481,6 +532,8 @@ export function App() {
   modeRef.current = mode;
   const memoRef = useRef(memo);
   memoRef.current = memo;
+  const targetPhraseRef = useRef<PhraseSuggestion | null>(targetPhrase);
+  targetPhraseRef.current = targetPhrase;
 
   // Upload the finished recording, linked to its session when
   // one was saved. Kept in a ref until it succeeds so a failed
@@ -553,6 +606,13 @@ export function App() {
         mode: modeRef.current,
         memo: memoRef.current.trim() ? memoRef.current.trim() : null,
         features: args.features,
+        targetPhrase: targetPhraseRef.current
+          ? {
+              label: targetPhraseRef.current.label,
+              startBar: targetPhraseRef.current.startBar,
+              endBar: targetPhraseRef.current.endBar,
+            }
+          : null,
       }),
     onSuccess: (data, args) => {
       setResult({
@@ -1427,7 +1487,7 @@ export function App() {
                   caption={staffCaption}
                 />
               ) : targetPhrase && phase !== "feedback" ? (
-                <div className="relative flex w-full max-w-[720px] shrink justify-center">
+                <div className="relative flex w-full max-w-[720px] shrink flex-col items-center">
                   <PhraseSystems
                     quantized={targetQuantized}
                     heightPx={PHRASE_PRACTICE_SYSTEM_HEIGHT_PX}
@@ -1435,6 +1495,37 @@ export function App() {
                       summary: `${targetPhrase.label}（想像したフレーズ。ゆっくりでいいよ）${targetPhrase.imaginedNotes > 0 ? "。下の譜表の頭の音は想像で足した目安だよ" : ""}`,
                     }}
                   />
+                  {/* The model score above stays as it was; while a
+                      take runs, the live pitch flow gets its own strip
+                      underneath — exactly the flow rendering ordinary
+                      practice uses. Only during a take, so the idle /
+                      error layout (and its ad slot) is untouched. Kept
+                      at a definite height (not flex-1): a flex item
+                      with no definite parent height collapses its
+                      canvas to the note-label row. It shrinks before
+                      the score when the screen is short. */}
+                  {(phase === "requesting" || phase === "listening" || phase === "thinking") && (
+                    <div className="flex h-[clamp(160px,26dvh,240px)] w-full shrink justify-center">
+                      <GrandStaff
+                        staffGapSteps={0}
+                        live={barLive}
+                        active={phase === "listening"}
+                        compact={false}
+                        quantized={null}
+                        caption={null}
+                        noteLabel={phase === "listening" ? (live?.noteLabel ?? null) : null}
+                        placeholder={
+                          phase === "listening"
+                            ? mode === "voice"
+                              ? "声を出すと、音の高さが流れていくよ"
+                              : "弾き始めると、音の高さが流れていくよ"
+                            : phase === "requesting"
+                              ? "準備してるよ…"
+                              : null
+                        }
+                      />
+                    </div>
+                  )}
                   {barOverlay}
                   {targetPhrase && phase === "idle" && !notice && (
                     <div className="absolute inset-x-3 bottom-10 flex justify-center">
@@ -1935,6 +2026,11 @@ export function App() {
                 }`}
               >
                 {option.label}
+                {option.value === "records" && (
+                  <span className="block text-[10px] font-normal leading-none opacity-70">
+                    v{displayVersion}
+                  </span>
+                )}
               </button>
             ))}
           </nav>
@@ -1946,8 +2042,9 @@ export function App() {
 
 // --- Auto-update -------------------------------------------------
 //
-// The server notices a newer release (on open and daily by
-// schedule); this banner is where the player sees it. With
+// The app forces a check on open and again each morning; the
+// server remembers what it found. This banner is where the player
+// sees it. With
 // auto-update on, the request has usually already been sent by
 // the time the banner appears, so it reports that instead of
 // asking for a tap. The update itself is done by the Muse in

@@ -17,6 +17,7 @@ import {
   type Feedback,
   type PracticeMode,
   type PreviousPractice,
+  type TargetPhrase,
 } from "../../server/src/coaching";
 import {
   meterLabel,
@@ -201,6 +202,7 @@ function coachWords(
   features: StaticFeatures,
   previous: PreviousPractice | null,
   midPractice = false,
+  targetPhrase: TargetPhrase | null = null,
 ): Feedback {
   return fallbackFeedback(
     mode,
@@ -216,6 +218,7 @@ function coachWords(
     },
     previous,
     midPractice,
+    targetPhrase,
   );
 }
 
@@ -319,6 +322,7 @@ export function finishSession(
     mode: Mode;
     memo: string | null;
     features: StaticFeatures;
+    targetPhrase?: TargetPhrase | null;
   },
   now: Date = new Date(),
 ): {
@@ -338,7 +342,7 @@ export function finishSession(
   }
 
   const features = applyCorrection(args.features, correctionFor(state, memo));
-  const feedback = coachWords(args.mode, memo, features, previous);
+  const feedback = coachWords(args.mode, memo, features, previous, false, args.targetPhrase ?? null);
   const measureSummary = measureSummaryText(features);
 
   if (args.source === "demo") {

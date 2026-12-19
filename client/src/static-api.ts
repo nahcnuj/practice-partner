@@ -16,6 +16,8 @@
 // Nothing leaves the browser: there is no server, no account, and
 // no analytics in this build.
 
+import { APP_VERSION } from "../../server/src/version";
+import type { TargetPhrase } from "../../server/src/coaching";
 import {
   applyMeterCorrection,
   deleteSession,
@@ -148,7 +150,7 @@ function recordingView(row: StoredRecording) {
 // isStaticBuild, and nothing here pretends they worked.
 
 const updateState = {
-  currentVersion: "static",
+  currentVersion: APP_VERSION,
   latestVersion: null,
   notes: null,
   updateAvailable: false,
@@ -178,6 +180,7 @@ export const api = {
     mode: "piano" | "band" | "voice" | "other";
     memo: string | null;
     features: StaticFeatures;
+    targetPhrase?: TargetPhrase | null;
   }) {
     const state = loadState();
     const result = finishSession(state, args);
@@ -310,6 +313,9 @@ export const api = {
     return { status: "unknown" as const, detail: null };
   },
   async checkForUpdate(_args: { force: boolean }) {
+    return { state: updateState };
+  },
+  async getUpdateState(_args: Record<string, never>) {
     return { state: updateState };
   },
   async setAutoUpdate(_args: { enabled: boolean }) {

@@ -68,3 +68,39 @@ before the change ships. This is a standing user instruction
   check alone, and do not compromise on the demo: it is our own
   material, so its sound and detection must be made to work, not
   excused.
+
+## Auto-drive (conahcnuj)
+
+`.github/workflows/auto-drive.yml` is pinned to `conahcnuj/conahcnuj`
+release `v2026.12.17.1` (commit
+`e2600fca9ef147d9e70aa9412c3ba2398649e95f`).
+
+Both workflows are pinned to the same `conahcnuj/conahcnuj` release
+(`v2026.12.17.1`, commit `e2600fca9ef147d9e70aa9412c3ba2398649e95f`). When
+updating the pin, update the `uses:` in both
+`.github/workflows/auto-drive.yml` and `.github/workflows/auto-merge.yml`,
+and this note, together.
+
+Issue auto-drive is enabled via `.github/workflows/auto-drive.yml`
+(conahcnuj/conahcnuj reusable `issue-driver.yml`, environment `conahcnuj`).
+Owner-approved auto-merge is enabled via `.github/workflows/auto-merge.yml`
+(conahcnuj reusable `owner-approved-auto-merge.yml`, pinned to
+v2026.12.17.1, squash): a PR approved by the repository owner
+(@mahcmuj) merges automatically once CI is green. Without owner
+approval, merging remains the user's decision.
+
+Rules the driver must follow in this repository:
+
+- `main` is the Space version only; never add static-version code to `main`.
+  The static version lives on the `static-pages` branch and reaches the
+  public site through a PR to the nahcnuj fork — do not merge that PR.
+- Commits must be signed/Verified. Run `bun test tests/` (CI equivalent)
+  and confirm it passes before pushing or requesting review.
+- Score-component changes (`GrandStaff.tsx`, `notation.ts`, `glyphs.ts`)
+  require professional-pianist review of rendered screenshots before
+  shipping, per the rule above.
+- Never commit practice records, recordings, personal data, screenshots,
+  `app.db`, `node_modules`, or `.bun-cache`. Check `git ls-files` before
+  pushing.
+- Bump `version.json` and `server/src/version.ts` together for any change
+  meant to reach installed Spaces (see version bump rule above).

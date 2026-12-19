@@ -74,6 +74,11 @@ describe("suggestPhrase", () => {
     expect(phrase?.title).toContain("ここのフレーズを練習してみよう");
     expect(phrase?.prompt).toContain("想像して書いた");
     expect(phrase?.prompt).toContain("あなたの音を優先");
+    // Hands don't come together: rebuild the join gradually rather
+    // than sending the player back to hands-separate practice.
+    expect(phrase?.prompt).toContain("動きの多い方の手");
+    expect(phrase?.prompt).toContain("1音ずつ");
+    expect(phrase?.prompt).not.toContain("片手ずつ");
   });
 
   test("the mountain is suggested when nothing caught", () => {
@@ -131,6 +136,7 @@ describe("suggestPhrase", () => {
     );
     const phrase = suggestPhrase(features(notes), "voice");
     expect(phrase?.imaginedNotes).toBe(0);
+    expect(phrase?.prompt).not.toContain("動きの多い方の手");
   });
 
   test("a retake correction does not cluster with the wrong note", () => {
