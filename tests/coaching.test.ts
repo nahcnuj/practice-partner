@@ -116,11 +116,16 @@ describe("fallbackFeedback: 小さな世界, 97s through-play", () => {
   });
 
   test("next step turns the run into practice, concretely", () => {
-    // Not "もう一度通してみよう" alone: take a short span out,
-    // check hands separately, repeat slowly, join surroundings.
+    // Not "もう一度通してみよう" alone: take a short span out
+    // and rebuild the hands-together join by looping the busier
+    // hand and adding the easier hand one note at a time.
     expect(feedback.nextStep).toContain("取り出して");
-    expect(feedback.nextStep).toContain("片手ずつ");
+    expect(feedback.nextStep).toContain("動きの多い方の手");
+    expect(feedback.nextStep).toContain("1音ずつ");
     expect(feedback.nextStep).toContain("前後をつなげて");
+    // Hands-separate is not suggested for a hands-don't-come-
+    // together spot (slowly each hand works; splitting doesn't).
+    expect(feedback.nextStep).not.toContain("片手ずつ");
   });
 
   test("no score, no pointing at gaps", () => {
@@ -225,7 +230,8 @@ describe("measure numbers in the words: 山は第38小節", () => {
     expect(feedback.heard).toContain("第38小節");
     expect(feedback.nextStep).toContain("第36小節あたりから戻って");
     expect(feedback.nextStep).toContain("第38小節");
-    expect(feedback.nextStep).toContain("片手ずつ");
+    expect(feedback.nextStep).toContain("動きの多い方の手");
+    expect(feedback.nextStep).toContain("1音ずつ");
     expect(feedback.nextStep).toContain("前後をつなげて");
   });
 
