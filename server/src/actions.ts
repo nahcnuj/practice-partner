@@ -39,6 +39,7 @@ import {
   type UpdateRequestStore,
 } from "./update";
 import { APP_VERSION, UPDATE_MANIFEST_URL } from "./version";
+import { shouldRunUpdateCheck } from "./updateCheck";
 
 const modeSchema = z.enum(["piano", "band", "voice", "other"]);
 
@@ -338,17 +339,16 @@ function shareStore(ctx: Ctx): ShareStore {
 
 // --- Auto-update (update.ts) ------------------------------------
 //
-// The Space checks version.json in the distribution repository
-// (on open, throttled to once per CHECK_INTERVAL_MS, and daily
-// from a scheduled checkForUpdate so it notices even when never
-// opened). A newer version shows a banner; with auto-update on
-// (the default) the update is requested from the side chat
-// without a tap, otherwise the side chat is told once and the
-// banner button requests it. The update itself is performed by
-// the Muse in the side chat following the repository README —
-// a Space cannot rewrite its own source.
-
-const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+// The Space checks version.json in the distribution repository.
+// The client forces a check on open and again each morning around
+// 9:00 (and when a closed Space wakes up); a non-forced caller is
+// throttled to once per interval by shouldRunUpdateCheck. A newer
+// version shows a banner; with auto-update on (the default) the
+// update is requested from the side chat without a tap, otherwise
+// the side chat is told once and the banner button requests it.
+// The update itself is performed by the Muse in the side chat
+// following the repository README — a Space cannot rewrite its
+// own source.
 
 const updateStateShape = z.object({
   currentVersion: z.string(),
@@ -494,9 +494,11 @@ async function runUpdateCheck(ctx: Ctx, force: boolean): Promise<UpdateState> {
   const settings = await readSettings(ctx);
   const lastCheckedAt = settings.get("update.lastCheckedAt");
   if (
-    !force &&
-    lastCheckedAt &&
-    Date.now() - Date.parse(lastCheckedAt) < UPDATE_CHECK_INTERVAL_MS
+    !shouldRunUpdateCheck({
+      force,
+      lastCheckedAt,
+      checkError: settings.get("update.checkError") ?? null,
+    })
   ) {
     return buildUpdateState(ctx);
   }

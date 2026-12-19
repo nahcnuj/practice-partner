@@ -39,6 +39,8 @@ import {
 import { suggestPhrase, type PhraseSuggestion } from "./phrase";
 import { analyzeRecordingUrl, type ReplayResult } from "./replay";
 import { summarizeMeasures } from "../../server/src/measures";
+import { msUntilNextDailyCheck, shouldRunUpdateCheck } from "../../server/src/updateCheck";
+import { APP_VERSION } from "../../server/src/version";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -263,17 +265,66 @@ export function App() {
     queryKey: ["recordings"],
     queryFn: () => api.listRecordings({ limit: 50 }),
   });
-  // Update check on open; the server throttles the actual fetch
-  // and a daily schedule checks even when the Space stays closed.
+  // The display state is fetched independently of the check: a
+  // failed or slow check must never hide the installed version or
+  // an update we already heard about. Every fetch of this query
+  // forces a fresh look; the wake/morning scheduler below
+  // invalidates it when it is time to look again.
   const updateQuery = useQuery({
     queryKey: ["update"],
     // The static (GitHub Pages) build has no Muse to request an
     // update from; reloading the page is the update there.
     enabled: !isStaticBuild,
-    queryFn: () => api.checkForUpdate({ force: false }),
-    staleTime: 60 * 60 * 1000,
+    queryFn: async () => {
+      try {
+        return await api.checkForUpdate({ force: true });
+      } catch {
+        // Keep the last known version and any announced update on
+        // screen even when the check itself cannot run.
+        return api.getUpdateState({});
+      }
+    },
+    staleTime: 60 * 1000,
     retry: false,
   });
+  const displayVersion = updateQuery.data?.state.currentVersion ?? APP_VERSION;
+
+  // A Space is often opened once and left in a tab. Alongside the
+  // forced check on open, look again when it wakes from a
+  // background tab and at 9:00 local time each day. If it was
+  // closed at 9:00, the forced check on the next open catches up.
+  useEffect(() => {
+    if (isStaticBuild) return;
+    const refresh = () => void queryClient.invalidateQueries({ queryKey: ["update"] });
+    const onWake = () => {
+      if (document.visibilityState !== "visible") return;
+      const cached = queryClient.getQueryData<{ state: UpdateState }>(["update"])?.state;
+      if (
+        shouldRunUpdateCheck({
+          force: false,
+          lastCheckedAt: cached?.lastCheckedAt ?? null,
+          checkError: cached?.checkError ?? null,
+        })
+      ) {
+        refresh();
+      }
+    };
+    let timer = 0;
+    const scheduleNextMorning = () => {
+      timer = window.setTimeout(() => {
+        void queryClient.invalidateQueries({ queryKey: ["update"] });
+        scheduleNextMorning();
+      }, msUntilNextDailyCheck(new Date()));
+    };
+    scheduleNextMorning();
+    window.addEventListener("focus", onWake);
+    document.addEventListener("visibilitychange", onWake);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", onWake);
+      document.removeEventListener("visibilitychange", onWake);
+    };
+  }, [queryClient]);
   const recordings = recordingsQuery.data?.recordings ?? [];
   const sessions = sessionsQuery.data?.sessions ?? [];
   const songs = sessionsQuery.data?.songs ?? [];
@@ -1884,6 +1935,11 @@ export function App() {
                 }`}
               >
                 {option.label}
+                {option.value === "records" && (
+                  <span className="block text-[10px] font-normal leading-none opacity-70">
+                    v{displayVersion}
+                  </span>
+                )}
               </button>
             ))}
           </nav>
@@ -1895,8 +1951,9 @@ export function App() {
 
 // --- Auto-update -------------------------------------------------
 //
-// The server notices a newer release (on open and daily by
-// schedule); this banner is where the player sees it. With
+// The app forces a check on open and again each morning; the
+// server remembers what it found. This banner is where the player
+// sees it. With
 // auto-update on, the request has usually already been sent by
 // the time the banner appears, so it reports that instead of
 // asking for a tap. The update itself is done by the Muse in
